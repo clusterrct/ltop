@@ -3,9 +3,11 @@
 <!-- badges: start -->
 <!-- badges: end -->
 
-`ltop` implements the LTOP estimator for cluster-randomized experiments,
-which combines cross-cluster prediction with calibration to estimate the
-average treatment effect.
+`ltop` implements several variants for the LTOP estimators for
+    cluster-randomized experiments. Cluster-level outcomes are predicted from
+    covariates using first-stage models fitted on other clusters and the
+    predictions are optionally calibrated (pooled, arm-wise or full) before
+    being used to adjust the difference in cluster means.
 
 ## Installation
 
