@@ -1,0 +1,33 @@
+Package: ltop
+Title: Leave-Two-Out Predict-then-Calibrate Estimators for Cluster-Randomized Experiments
+Version: 0.1.0
+Authors@R: c(
+    person("Lea", "Bottmer", email = "lbottme1@swarthmore.edu",
+           role = c("aut", "cre"),
+           comment = c(affiliation = "Swarthmore College")),
+    person("Jann", "Spiess", email = "jspiess@stanford.edu",
+           role = "aut",
+           comment = c(affiliation = "Stanford University")),
+    person("Daniel", "Watt", email = "danielwatt@g.harvard.edu",
+           role = "aut",
+           comment = c(affiliation = "Harvard University")),
+    person("Jason", "Weitze",
+           role = "aut",
+           comment = c(affiliation = "Uber")))
+Description: Implements several variants for the LTOP estimators for
+    cluster-randomized experiments. Cluster-level outcomes are predicted from
+    covariates using first-stage models fitted on other clusters and the
+    predictions are optionally calibrated (pooled, arm-wise or full) before
+    being used to adjust the difference in cluster means.
+License: MIT + file LICENSE
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Depends: R (>= 4.1)
+Imports:
+    stats,
+    utils
+Suggests:
+    xgboost (>= 1.7.0),
+    testthat (>= 3.0.0)
+Config/testthat/edition: 3
+Config/roxygen2/version: 8.1.1
