@@ -30,7 +30,7 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
                           covariates = attr(fits, "covariates"),
                           type = attr(fits, "type"),
                           calibration = c("pooled", "armwise_single", "full", "uncalibrated"),
-                          centre = TRUE) {
+                          centre = TRUE, stratified = FALSE, strat_ind = "s") {
   calibration <- match.arg(calibration)
   .check_columns(df, c(outcome, group_ind, covariates))
 
@@ -57,6 +57,59 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
   y     <- df[[outcome]]
   bar_Y <- vapply(ids, function(k) mean(y[g == k]), numeric(1))
 
+  # ---- Stratum setup ---------------------------------------------------------
+  if (stratified) {
+    if (calibration != "pooled" || !isTRUE(centre)) {
+      stop("`stratified = TRUE` requires `calibration = \"pooled\"` ",
+           "and `centre = TRUE`.", call. = FALSE)
+    }
+    .check_columns(df, strat_ind)
+
+    if (N_1 < 3L || N_0 < 3L) {
+      stop("Stratified calibration requires at least 3 clusters per arm ",
+           "overall to form leave-three-out predictions.", call. = FALSE)
+    }
+
+    s_row <- as.character(df[[strat_ind]])
+    if (anyNA(s_row)) {
+      stop("Stratum labels must not be missing.", call. = FALSE)
+    }
+
+    s_cluster <- vapply(ids, function(k) {
+      label <- unique(s_row[g == k])
+      if (length(label) != 1L) {
+        stop("Cluster ", k, " must belong to exactly one stratum.",
+             call. = FALSE)
+      }
+      label
+    }, character(1))
+
+    s_levels <- unique(s_cluster)
+    s_id <- match(s_cluster, s_levels)
+    S <- length(s_levels)
+    N1s <- tabulate(s_id[treated_idx], nbins = S)
+    N0s <- tabulate(s_id[control_idx], nbins = S)
+    Ns <- N1s + N0s
+
+    if (any(N1s == 0L | N0s == 0L)) {
+      stop("Every stratum must contain both a treated and a control cluster.",
+           call. = FALSE)
+    }
+
+    # Use counts from the original assignment, not the leave-out sample.
+    w1_cluster <- N0s[s_id] / Ns[s_id]
+    w0_cluster <- N1s[s_id] / Ns[s_id]
+    N_own <- ifelse(W == 1L, N1s[s_id], N0s[s_id])
+    omega_cluster <- (Ns[s_id] / N_own)^2
+
+    controls_by_stratum <- split(control_idx, s_id[control_idx])
+    n_pairs <- sum(N1s * N0s)
+    pair_stratum <- character(n_pairs)
+    pair_weight <- numeric(n_pairs)
+  } else {
+    n_pairs <- N_1 * N_0
+  }
+
   # ---- Centring ---------------------------------------------------------------
   if (centre) {
     X_all <- df[, covariates, drop = FALSE]
@@ -66,20 +119,36 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
     pred_matrix <- sweep(pred_matrix, 2, c_k, "-")   # column m = model m
   }
 
+  if (stratified &&
+      (any(!is.finite(bar_Y)) ||
+       any(!is.finite(pred_matrix[row(pred_matrix) != col(pred_matrix)])))) {
+    stop("Stratified LTOP requires finite cluster outcome means and ",
+         "finite off-diagonal cross-predictions.", call. = FALSE)
+  }
+
   # ---- Storage ----------------------------------------------------------------
-  n_pairs   <- N_1 * N_0
   tau_pairs <- numeric(n_pairs)
   beta_mat  <- matrix(NA_real_, n_pairs, 5,
                       dimnames = list(NULL, c("beta_1_1", "beta_1_0", "beta_0_1",
                                               "beta_0_0", "beta_pooled")))
   n_fallback <- 0L
   idx <- 1L
+  all_idx <- seq_len(N)
 
   # ---- Loop over treated/control pairs ---------------------------------------
   for (i in treated_idx) {
-    for (j in control_idx) {
-      tr_models <- setdiff(treated_idx, c(i, j))
-      co_models <- setdiff(control_idx, c(i, j))
+    j_set <- if (stratified) {
+      controls_by_stratum[[as.character(s_id[i])]]
+    } else {
+      control_idx
+    }
+
+    for (j in j_set) {
+      held_out <- c(i, j)
+
+      # These model sets are pooled across strata.
+      tr_models <- setdiff(treated_idx, held_out)
+      co_models <- setdiff(control_idx, held_out)
 
       Y_hat_i_1 <- mean(pred_matrix[i, tr_models], na.rm = TRUE)
       Y_hat_i_0 <- mean(pred_matrix[i, co_models], na.rm = TRUE)
@@ -90,23 +159,52 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
 
       if (calibration == "uncalibrated") {
         phi_ij <- w_1 * d_1 + w_0 * d_0
-
       } else {
-        # Calibration sample: clusters k not in {i, j}, leave-three-out predictions
-        k_set <- setdiff(seq_len(N), c(i, j))
-        n_k   <- length(k_set)
+        # Calibration also pools across strata. For each remaining cluster k,
+        # exclude its own model as well as the two held-out models.
+        k_set <- setdiff(all_idx, held_out)
+        n_k <- length(k_set)
         Y_tilde_1 <- Y_tilde_0 <- numeric(n_k)
-        for (r in seq_len(n_k)) {
+    
+        for (r in seq_along(k_set)) {
           k <- k_set[r]
-          Y_tilde_1[r] <- mean(pred_matrix[k, setdiff(tr_models, k)], na.rm = TRUE)
-          Y_tilde_0[r] <- mean(pred_matrix[k, setdiff(co_models, k)], na.rm = TRUE)
+          Y_tilde_1[r] <- mean(
+            pred_matrix[k, setdiff(tr_models, k)], na.rm = TRUE
+          )
+          Y_tilde_0[r] <- mean(
+            pred_matrix[k, setdiff(co_models, k)], na.rm = TRUE
+          )
         }
-        W_k     <- W[k_set]
+
+        W_k <- W[k_set]
         bar_Y_k <- bar_Y[k_set]
         tm <- W_k == 1L
         cm <- W_k == 0L
 
-        if (calibration == "full") {
+        if (stratified) {
+          z <- w1_cluster[k_set] * Y_tilde_1 +
+               w0_cluster[k_set] * Y_tilde_0
+
+          # One indicator per represented stratum; no extra intercept.
+          # A two-cluster stratum disappears if its only pair is held out.
+          s_k <- s_id[k_set]
+          fe <- outer(s_k, sort(unique(s_k)), FUN = "==") * 1
+          X <- cbind(fe, treatment = W_k, prediction = z)
+
+          fit <- stats::lm.wfit(
+            x = X, y = bar_Y_k, w = omega_cluster[k_set]
+          )
+          beta_hat <- unname(fit$coefficients[ncol(X)])
+          if (!is.finite(beta_hat)) {
+            # Match the existing pooled fallback: no adjustment for this pair.
+            beta_hat <- 0
+            n_fallback <- n_fallback + 1L
+          }
+
+          phi_ij <- beta_hat * (w1_cluster[i] * d_1 + w0_cluster[i] * d_0)
+          beta_mat[idx, "beta_pooled"] <- beta_hat
+
+        } else if (calibration == "full") {
           b1 <- if (sum(tm) >= 3) .ols_coef(cbind(1, Y_tilde_1[tm], Y_tilde_0[tm]), bar_Y_k[tm])
           b0 <- if (sum(cm) >= 3) .ols_coef(cbind(1, Y_tilde_0[cm], Y_tilde_1[cm]), bar_Y_k[cm])
           if (is.null(b1)) { b1 <- c(NA, 1, 0); n_fallback <- n_fallback + 1L }
@@ -142,25 +240,41 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
       }
 
       tau_pairs[idx] <- bar_Y[i] - bar_Y[j] - phi_ij
+
+      if (stratified) {
+        s <- s_id[i]
+        pair_stratum[idx] <- s_levels[s]
+        pair_weight[idx] <- (Ns[s] / N) / (N1s[s] * N0s[s])
+      }
+        
       idx <- idx + 1L
     }
   }
 
+                  
   if (n_fallback > 0L) {
     warning(n_fallback, " calibration regression(s) could not be estimated ",
             "(too few clusters or rank deficiency); default coefficients were used.",
             call. = FALSE)
   }
 
-  structure(list(
-    tau_hat     = mean(tau_pairs),
-    tau_pairs   = tau_pairs,
-    beta        = as.data.frame(beta_mat),
+  out <- list(
+    tau_hat = if (stratified) sum(pair_weight * tau_pairs) else mean(tau_pairs),
+    tau_pairs = tau_pairs,
+    beta = as.data.frame(beta_mat),
     calibration = calibration,
-    centred     = centre,
-    type        = type,
-    N_1         = N_1,
-    N_0         = N_0,
-    n_fallback  = n_fallback
-  ), class = "ltop")
+    centred = centre,
+    type = type,
+    N_1 = N_1,
+    N_0 = N_0,
+    n_fallback = n_fallback
+  )
+
+  if (stratified) {
+    out$stratified <- TRUE
+    out$pair_stratum <- pair_stratum
+    out$pair_weight <- pair_weight
+  }
+
+  structure(out, class = "ltop")
 }
