@@ -1,50 +1,3 @@
-# #' LTOP treatment-effect estimator for cluster-randomised experiments
-# #'
-# #' One-call interface: fits the first stage, builds the cross-cluster
-# #' prediction matrix and computes the LTOP estimate.
-# #'
-# #' @inheritParams ltop_estimate
-# #' @inheritParams fit_first_stage
-# #' @param treatment Name of the (cluster-level, 0/1) treatment column. Must be
-# #'   constant within cluster.
-# #'
-# #' @return An object of class `ltop`; see [ltop_estimate()]. Additionally
-# #'   contains `fits`, `pred_matrix` and `call`.
-# #' @seealso [ltop_estimate()], [fit_first_stage()], [cross_prediction_matrix()]
-# #' @export
-# #' @examples
-# #' set.seed(1)
-# #' N <- 8; n <- 40
-# #' df <- data.frame(i = rep(seq_len(N), each = n))
-# #' Z  <- rnorm(N)
-# #' df$$X <- rnorm(nrow(df)) + Z[df$$i]
-# #' df$$W <- rep(0:1, length.out = N)[df$$i]
-# #' df$$Y <- 1 + df$$X + 2 * df$W + rnorm(nrow(df))
-# #'
-# #' ltop(df, outcome = "Y", treatment = "W", group_ind = "i", covariates = "X")
-# #' ltop(df, "Y", "W", "i", "X", calibration = "uncalibrated", centre = FALSE)
-# ltop <- function(df, outcome, treatment, group_ind, covariates,
-#                  type = c("lm", "xgboost"),
-#                  calibration = c("pooled", "armwise_single", "full", "uncalibrated"),
-#                  centre = TRUE, xgb_params = NULL) {
-#   type        <- match.arg(type)
-#   calibration <- match.arg(calibration)
-#   .check_columns(df, c(outcome, treatment, group_ind, covariates))
-
-#   ids <- .cluster_ids(df[[group_ind]])
-#   W <- vapply(ids, function(k) {
-#     u <- unique(df[[treatment]][df[[group_ind]] == k])
-#     if (length(u) != 1L) NA_real_ else as.numeric(u)
-#   }, numeric(1))
-#   if (anyNA(W)) {
-#     stop("`treatment` must be constant within each cluster.", call. = FALSE)
-#   }
-#   if (!all(W %in% c(0, 1))) stop("`treatment` must be coded 0/1.", call. = FALSE)
-
-#   fits <- fit_first_stage(df, outcome, group_ind, covariates, type, xgb_params)
-#   pm   <- cross_prediction_matrix(df, fits, group_ind)
-#   res  <- ltop_estimate(df, pm, f
-
 #' LTOP treatment-effect estimator for cluster-randomised experiments
 #'
 #' One-call interface: fits the first stage, builds the cross-cluster
@@ -74,12 +27,28 @@ ltop <- function(df, outcome, treatment, group_ind, covariates,
                  type = c("lm", "xgboost"),
                  calibration = c("pooled", "armwise_single", "full", "uncalibrated"),
                  centre = TRUE, xgb_params = NULL,
-                 fits = NULL, pred_matrix = NULL) {
+                 fits = NULL, pred_matrix = NULL, stratified = FALSE, strat_ind = "s") {
   type        <- match.arg(type)
   calibration <- match.arg(calibration)
-  .check_columns(df, c(outcome, treatment, group_ind, covariates))
+  required <- c(outcome, treatment, group_ind, covariates)
+  if (stratified) {
+    if (calibration != "pooled" || !isTRUE(centre)) {
+      stop("`stratified = TRUE` requires `calibration = \"pooled\"` ",
+           "and `centre = TRUE`.", call. = FALSE)
+    }
+    required <- c(required, strat_ind)
+  }
+  .check_columns(df, required)
 
-  ids <- .cluster_ids(df[[group_ind]])
+  groups <- df[[group_ind]]
+  ids <- .cluster_ids(groups)
+  treatment_values <- df[[treatment]]
+
+  # Use factor labels rather than their internal integer codes.
+  if (is.factor(treatment_values)) {
+    treatment_values <- as.character(treatment_values)
+  }
+
   W <- vapply(ids, function(k) {
     u <- unique(df[[treatment]][df[[group_ind]] == k])
     if (length(u) != 1L) NA_real_ else as.numeric(u)
@@ -110,7 +79,9 @@ ltop <- function(df, outcome, treatment, group_ind, covariates,
 
   res  <- ltop_estimate(df, pm, fits, W,
                         outcome = outcome, group_ind = group_ind,
-                        calibration = calibration, centre = centre)
+                        calibration = calibration, centre = centre, 
+                        stratified = stratified, strat_ind = strat_ind)
+    
   res$fits        <- fits
   res$pred_matrix <- pm
   res$call        <- match.call()
