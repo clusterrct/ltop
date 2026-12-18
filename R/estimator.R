@@ -1,29 +1,45 @@
 #' LTOP estimator from pre-computed first-stage objects
 #'
-#' Lower-level interface; most users should call [ltop()]. Loops over all
-#' treated/control cluster pairs \eqn{(i, j)}, forms leave-two-out predictions
-#' of each cluster's potential outcomes, optionally calibrates them on the
-#' remaining clusters, and averages the adjusted pairwise differences.
+#' Lower-level interface; most users should call [ltop()]. Forms leave-two-out
+#' predictions for treated/control cluster pairs, optionally calibrates them
+#' on the remaining clusters, and averages the adjusted pairwise differences.
 #'
 #' @inheritParams cross_prediction_matrix
 #' @param pred_matrix Output of [cross_prediction_matrix()].
-#' @param W Integer/logical vector of length `N` (clusters in sorted id order);
-#'   1/`TRUE` for treated clusters.
+#' @param W Numeric or logical vector with one non-missing 0/1 treatment
+#'   indicator per cluster, in sorted cluster-ID order.
 #' @param outcome Name of the observed outcome column.
-#' @param calibration One of
-#'   * `"pooled"`: single pooled WLS slope on the treatment-weighted prediction
-#'     (with a treatment dummy), weights \eqn{\omega_k = N_{1-W_k}/N_{W_k}};
-#'   * `"armwise_single"`: arm-wise regression of \eqn{\bar Y_k} on its own
-#'     potential-outcome prediction;
-#'   * `"full"`: arm-wise regression on both potential-outcome predictions;
-#'   * `"uncalibrated"`: weighted difference of predictions, no regression.
-#' @param centre If `TRUE`, each model's predictions are shifted by its mean
-#'   prediction over the pooled covariates of all clusters. Pair differences
-#'   are unchanged; only the calibration regressors change.
+#' @param calibration One of:
+#'   * `"pooled"`: a single weighted regression on the treatment-weighted
+#'     prediction and a treatment indicator. The unstratified weights are
+#'     \eqn{\omega_k = N_{1-W_k}/N_{W_k}}.
+#'   * `"armwise_single"`: a separate regression in each treatment arm using
+#'     that arm's potential-outcome prediction.
+#'   * `"full"`: a separate regression in each treatment arm using both
+#'     potential-outcome predictions.
+#'   * `"uncalibrated"`: a weighted prediction difference, with no regression.
 #'
-#' @return An object of class `ltop` (a list) with elements `tau_hat`,
-#'   `tau_pairs`, `beta` (data frame of calibration coefficients per pair),
-#'   `calibration`, `centred`, `type`, `N_1`, `N_0`, `n_fallback`.
+#'   All four modes support stratification. When stratified, calibration
+#'   regressions pool observations across strata, include stratum intercepts,
+#'   and weight each cluster by the inverse squared proportion assigned to its
+#'   treatment arm in its stratum. Pair adjustments use the treatment
+#'   proportions of the pair's stratum.
+#' @param centre If `TRUE`, subtract each model's mean prediction over the
+#'   pooled covariates of all clusters. This leaves prediction differences
+#'   unchanged but can change the fitted calibration slopes. Required when
+#'   `stratified = TRUE`.
+#' @param stratified If `TRUE`, form pairs only within strata and weight each
+#'   stratum's mean adjusted contrast by its share of all clusters. The
+#'   prediction model pool is not restricted to the pair's stratum.
+#' @param strat_ind Name of the stratum column, used only when `stratified`
+#'   is `TRUE`. Each cluster must belong to exactly one stratum, and each
+#'   stratum must contain both a treated and a control cluster.
+#'
+#' @return An object of class `ltop` with elements `tau_hat`, `tau_pairs`,
+#'   `beta` (calibration coefficients per pair), `calibration`, `centred`,
+#'   `type`, `N_1`, `N_0`, and `n_fallback`. Stratified fits also include
+#'   `stratified`, `pair_stratum`, and `pair_weight`. The latter two are
+#'   in the same order as `tau_pairs`.
 #' @export
 ltop_estimate <- function(df, pred_matrix, fits, W,
                           outcome = "Y_it", group_ind = "i",
@@ -59,13 +75,12 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
 
   # ---- Stratum setup ---------------------------------------------------------
   if (stratified) {
-    if (calibration != "pooled" || !isTRUE(centre)) {
-      stop("`stratified = TRUE` requires `calibration = \"pooled\"` ",
-           "and `centre = TRUE`.", call. = FALSE)
-    }
+    if (!isTRUE(centre)) {
+    stop("`stratified = TRUE` requires `centre = TRUE`.", call. = FALSE)
+  }
     .check_columns(df, strat_ind)
 
-    if (N_1 < 3L || N_0 < 3L) {
+    if (calibration != "uncalibrated" && (N_1 < 3L || N_0 < 3L)) {
       stop("Stratified calibration requires at least 3 clusters per arm ",
            "overall to form leave-three-out predictions.", call. = FALSE)
     }
@@ -157,8 +172,11 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
       d_1 <- Y_hat_i_1 - Y_hat_j_1
       d_0 <- Y_hat_i_0 - Y_hat_j_0
 
+      pair_w1 <- if (stratified) w1_cluster[i] else w_1
+      pair_w0 <- if (stratified) w0_cluster[i] else w_0
+
       if (calibration == "uncalibrated") {
-        phi_ij <- w_1 * d_1 + w_0 * d_0
+        phi_ij <- pair_w1 * d_1 + pair_w0 * d_0
       } else {
         # Calibration also pools across strata. For each remaining cluster k,
         # exclude its own model as well as the two held-out models.
@@ -181,7 +199,7 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
         tm <- W_k == 1L
         cm <- W_k == 0L
 
-        if (stratified) {
+        if (stratified && calibration == "pooled") {
           z <- w1_cluster[k_set] * Y_tilde_1 +
                w0_cluster[k_set] * Y_tilde_0
 
@@ -203,7 +221,60 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
 
           phi_ij <- beta_hat * (w1_cluster[i] * d_1 + w0_cluster[i] * d_0)
           beta_mat[idx, "beta_pooled"] <- beta_hat
+        } else if (stratified && calibration %in% c("armwise_single", "full")) {
+          use_both <- calibration == "full"
 
+          fit_arm <- function(in_arm, own_pred, other_pred) {
+            # One intercept per stratum represented in this arm's
+            # calibration sample, with no additional global intercept.
+            s_arm <- s_id[k_set[in_arm]]
+            fe <- outer(s_arm, sort(unique(s_arm)), FUN = "==") * 1
+
+            X <- cbind(fe, own = own_pred[in_arm])
+            if (use_both) {
+              X <- cbind(X, other = other_pred[in_arm])
+            }
+            if (nrow(X) < ncol(X)) {
+              return(NULL)
+            }
+
+            fit <- stats::lm.wfit(
+              x = X,
+              y = bar_Y_k[in_arm],
+              w = omega_cluster[k_set[in_arm]]
+            )
+            if (fit$rank < ncol(X) || any(!is.finite(fit$coefficients))) {
+              return(NULL)
+            }
+
+            own <- unname(fit$coefficients["own"])
+            other <- if (use_both) unname(fit$coefficients["other"]) else 0
+            c(own = own, other = other)
+          }
+
+          b1 <- fit_arm(tm, Y_tilde_1, Y_tilde_0)
+          b0 <- fit_arm(cm, Y_tilde_0, Y_tilde_1)
+
+          # Preserve the existing armwise fallback: use the arm's own
+          # prediction with slope 1 and its other prediction with slope 0.
+          if (is.null(b1)) {
+            b1 <- c(own = 1, other = 0)
+            n_fallback <- n_fallback + 1L
+          }
+          if (is.null(b0)) {
+            b0 <- c(own = 1, other = 0)
+            n_fallback <- n_fallback + 1L
+          }
+
+          beta_1_1 <- b1[["own"]]
+          beta_1_0 <- b1[["other"]]
+          beta_0_1 <- b0[["other"]]
+          beta_0_0 <- b0[["own"]]
+
+          phi_ij <- (pair_w1 * beta_1_1 + pair_w0 * beta_0_1) * d_1 +
+                    (pair_w1 * beta_1_0 + pair_w0 * beta_0_0) * d_0
+
+          beta_mat[idx, 1:4] <- c(beta_1_1, beta_1_0, beta_0_1, beta_0_0)
         } else if (calibration == "full") {
           b1 <- if (sum(tm) >= 3) .ols_coef(cbind(1, Y_tilde_1[tm], Y_tilde_0[tm]), bar_Y_k[tm])
           b0 <- if (sum(cm) >= 3) .ols_coef(cbind(1, Y_tilde_0[cm], Y_tilde_1[cm]), bar_Y_k[cm])
