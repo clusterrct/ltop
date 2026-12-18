@@ -45,4 +45,4 @@ See the documentation with `?ltop`, or the vignette with
 
 If you use this package, please cite:
 
-> Bottmer, L., Spiess, J., Watt, D. & Weitze, J. (2026). *Machine-Learning Inference in Experiments with Few Clusters*. Working paper.
+> Bottmer, L., Spiess, J., Watt, D. & Weitze, J. (2026). *Few Clusters, Many Observations: Machine-Learning Adjustments in Cluster-Randomized Experiments*. Working paper.
