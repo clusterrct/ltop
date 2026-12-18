@@ -31,12 +31,8 @@ ltop <- function(df, outcome, treatment, group_ind, covariates,
   type        <- match.arg(type)
   calibration <- match.arg(calibration)
   required <- c(outcome, treatment, group_ind, covariates)
-  if (stratified) {
-    if (calibration != "pooled" || !isTRUE(centre)) {
-      stop("`stratified = TRUE` requires `calibration = \"pooled\"` ",
-           "and `centre = TRUE`.", call. = FALSE)
-    }
-    required <- c(required, strat_ind)
+  if (!isTRUE(centre)) {
+    stop("`stratified = TRUE` requires `centre = TRUE`.", call. = FALSE)
   }
   .check_columns(df, required)
 
