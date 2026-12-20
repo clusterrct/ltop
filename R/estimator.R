@@ -4,10 +4,17 @@
 #' predictions for treated/control cluster pairs, optionally calibrates them
 #' on the remaining clusters, and averages the adjusted pairwise differences.
 #'
+#' With an [ltop_prepare()] object, pass just the object, `W` and optionally
+#' `calibration` and `regularisation`. Centring and stratification are fixed
+#' during preparation. The prepared object from an adaptive ridge fit
+#' remembers its calibration and regularisation defaults for reassignment.
+#'
 #' @inheritParams cross_prediction_matrix
+#' @param df Individual-level data frame or the result of [ltop_prepare()].
 #' @param pred_matrix Output of [cross_prediction_matrix()].
 #' @param W Numeric or logical vector with one non-missing 0/1 treatment
-#'   indicator per cluster, in sorted cluster-ID order.
+#'   indicator per cluster. Named vectors are matched by cluster ID. Supply
+#'   unnamed vectors in sorted cluster-ID order (`prepared$ids`).
 #' @param outcome Name of the observed outcome column.
 #' @param calibration One of:
 #'   * `"pooled"`: a single weighted regression on the treatment-weighted
@@ -35,8 +42,19 @@
 #'   is `TRUE`. Each cluster must belong to exactly one stratum, and each
 #'   stratum must contain both a treated and a control cluster.
 #'
+#' @param prepared An [ltop_prepare()] object supplied by name instead of `df`.
+#' @param regularisation Second-stage regularisation. The default `"none"`
+#'   leaves the calibration slopes unchanged. For `"pooled"` or
+#'   `"armwise_single"`, `"adaptive_ridge"` multiplies each fitted prediction
+#'   slope by \eqn{t^2/(1+t^2)}, using its usual OLS or WLS t statistic
+#'   after leaving out the pair. The factor is computed separately by arm
+#'   for `"armwise_single"`. Only the prediction slope is shrunk, towards
+#'   zero (difference in means). An unidentified slope or no residual degrees
+#'   of freedom gives zero adjustment for that regression. A zero slope stays
+#'   zero and a nonzero slope with zero standard error is unchanged.
 #' @return An object of class `ltop` with elements `tau_hat`, `tau_pairs`,
-#'   `beta` (calibration coefficients per pair), `calibration`, `centred`,
+#'   `beta` (coefficients used after any shrinkage), `calibration`,
+#'   `regularisation`, `centred`,
 #'   `type`, `N_1`, `N_0`, and `n_fallback`. Stratified fits also include
 #'   `stratified`, `pair_stratum`, and `pair_weight`. The latter two are
 #'   in the same order as `tau_pairs`.
@@ -46,19 +64,53 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
                           covariates = attr(fits, "covariates"),
                           type = attr(fits, "type"),
                           calibration = c("pooled", "armwise_single", "full", "uncalibrated"),
-                          centre = TRUE, stratified = FALSE, strat_ind = "s") {
-  calibration <- match.arg(calibration)
-  .check_columns(df, c(outcome, group_ind, covariates))
-
-  ids   <- .cluster_ids(df[[group_ind]])
-  ids_c <- as.character(ids)
-  N     <- length(ids)
-  if (!identical(dim(pred_matrix), c(N, N)) || !identical(rownames(pred_matrix), ids_c)) {
-    stop("`pred_matrix` must be N x N with rownames equal to the sorted cluster ids.",
-         call. = FALSE)
+                          centre = TRUE, stratified = FALSE, strat_ind = "s",
+                          prepared = NULL, regularisation = c("none", "adaptive_ridge")) {
+  if (!missing(df) && inherits(df, "ltop_prepared")) {
+    if (!is.null(prepared)) stop("Supply only one prepared object.", call. = FALSE)
+    prepared <- df
   }
+  if (is.null(prepared)) {
+    # Preserve the original data-frame interface and its positional arguments.
+    prepared <- ltop_prepare(df, outcome, group_ind, covariates, type = type,
+                             centre = centre, fits = fits, pred_matrix = pred_matrix,
+                             stratified = stratified, strat_ind = strat_ind)
+  } else {
+    if (!inherits(prepared, "ltop_prepared")) {
+      stop("`prepared` must be an ltop_prepare() result.", call. = FALSE)
+    }
+    if ((!missing(df) && !inherits(df, "ltop_prepared")) ||
+        !missing(pred_matrix) || !missing(fits) || !missing(outcome) ||
+        !missing(group_ind) || !missing(covariates) || !missing(type) ||
+        !missing(centre) || !missing(stratified) || !missing(strat_ind)) {
+      stop("With a prepared object, supply only `W`, `calibration` and `regularisation`.",
+           call. = FALSE)
+    }
+  }
+
+  if (missing(calibration)) calibration <- prepared$calibration %||% "pooled"
+  if (missing(regularisation)) regularisation <- prepared$regularisation %||% "none"
+  calibration <- match.arg(calibration)
+  regularisation <- match.arg(regularisation)
+  .check_regularisation(calibration, regularisation)
+  ridge <- regularisation == "adaptive_ridge"
+  fallback_own <- if (ridge) 0 else 1
+
+  N <- length(prepared$ids)
+  bar_Y <- prepared$bar_Y
+  pred_matrix <- prepared$pair_predictions
+  stratified <- prepared$stratified
   if (length(W) != N) stop("`W` must have one entry per cluster.", call. = FALSE)
-  W <- as.integer(as.logical(W))
+  if (!is.null(names(W))) {
+    idx <- match(prepared$ids, names(W))
+    if (anyNA(idx)) stop("Names of `W` must match the cluster IDs.", call. = FALSE)
+    W <- W[idx]
+  }
+  if (is.factor(W)) W <- as.character(W)
+  if (anyNA(W) || !all(W %in% c(0, 1))) {
+    stop("`W` must contain only non-missing 0/1 indicators.", call. = FALSE)
+  }
+  W <- as.integer(W)
   treated_idx <- which(W == 1L)
   control_idx <- which(W == 0L)
   N_1 <- length(treated_idx); N_0 <- length(control_idx)
@@ -68,39 +120,15 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
   w_1 <- N_0 / N
   w_0 <- N_1 / N
 
-  # Cluster means of the observed outcome, in canonical order
-  g     <- df[[group_ind]]
-  y     <- df[[outcome]]
-  bar_Y <- vapply(ids, function(k) mean(y[g == k]), numeric(1))
-
-  # ---- Stratum setup ---------------------------------------------------------
+  # Arm counts, weights and pairs depend on the current assignment.
   if (stratified) {
-    if (!isTRUE(centre)) {
-    stop("`stratified = TRUE` requires `centre = TRUE`.", call. = FALSE)
-  }
-    .check_columns(df, strat_ind)
-
     if (calibration != "uncalibrated" && (N_1 < 3L || N_0 < 3L)) {
       stop("Stratified calibration requires at least 3 clusters per arm ",
            "overall to form leave-three-out predictions.", call. = FALSE)
     }
 
-    s_row <- as.character(df[[strat_ind]])
-    if (anyNA(s_row)) {
-      stop("Stratum labels must not be missing.", call. = FALSE)
-    }
-
-    s_cluster <- vapply(ids, function(k) {
-      label <- unique(s_row[g == k])
-      if (length(label) != 1L) {
-        stop("Cluster ", k, " must belong to exactly one stratum.",
-             call. = FALSE)
-      }
-      label
-    }, character(1))
-
-    s_levels <- unique(s_cluster)
-    s_id <- match(s_cluster, s_levels)
+    s_id <- prepared$s_id
+    s_levels <- prepared$s_levels
     S <- length(s_levels)
     N1s <- tabulate(s_id[treated_idx], nbins = S)
     N0s <- tabulate(s_id[control_idx], nbins = S)
@@ -125,22 +153,6 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
     n_pairs <- N_1 * N_0
   }
 
-  # ---- Centring ---------------------------------------------------------------
-  if (centre) {
-    X_all <- df[, covariates, drop = FALSE]
-    c_k <- vapply(ids_c, function(m) {
-      mean(predict_first_stage(fits[[m]], X_all, type))
-    }, numeric(1))
-    pred_matrix <- sweep(pred_matrix, 2, c_k, "-")   # column m = model m
-  }
-
-  if (stratified &&
-      (any(!is.finite(bar_Y)) ||
-       any(!is.finite(pred_matrix[row(pred_matrix) != col(pred_matrix)])))) {
-    stop("Stratified LTOP requires finite cluster outcome means and ",
-         "finite off-diagonal cross-predictions.", call. = FALSE)
-  }
-
   # ---- Storage ----------------------------------------------------------------
   tau_pairs <- numeric(n_pairs)
   beta_mat  <- matrix(NA_real_, n_pairs, 5,
@@ -162,8 +174,8 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
       held_out <- c(i, j)
 
       # These model sets are pooled across strata.
-      tr_models <- setdiff(treated_idx, held_out)
-      co_models <- setdiff(control_idx, held_out)
+      tr_models <- treated_idx[treated_idx != i]
+      co_models <- control_idx[control_idx != j]
 
       Y_hat_i_1 <- mean(pred_matrix[i, tr_models], na.rm = TRUE)
       Y_hat_i_0 <- mean(pred_matrix[i, co_models], na.rm = TRUE)
@@ -178,21 +190,10 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
       if (calibration == "uncalibrated") {
         phi_ij <- pair_w1 * d_1 + pair_w0 * d_0
       } else {
-        # Calibration also pools across strata. For each remaining cluster k,
-        # exclude its own model as well as the two held-out models.
-        k_set <- setdiff(all_idx, held_out)
-        n_k <- length(k_set)
-        Y_tilde_1 <- Y_tilde_0 <- numeric(n_k)
-    
-        for (r in seq_along(k_set)) {
-          k <- k_set[r]
-          Y_tilde_1[r] <- mean(
-            pred_matrix[k, setdiff(tr_models, k)], na.rm = TRUE
-          )
-          Y_tilde_0[r] <- mean(
-            pred_matrix[k, setdiff(co_models, k)], na.rm = TRUE
-          )
-        }
+        # The diagonal is NA, so rowMeans also excludes k's own model.
+        k_set <- all_idx[-held_out]
+        Y_tilde_1 <- rowMeans(pred_matrix[k_set, tr_models, drop = FALSE], na.rm = TRUE)
+        Y_tilde_0 <- rowMeans(pred_matrix[k_set, co_models, drop = FALSE], na.rm = TRUE)
 
         W_k <- W[k_set]
         bar_Y_k <- bar_Y[k_set]
@@ -209,14 +210,13 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
           fe <- outer(s_k, sort(unique(s_k)), FUN = "==") * 1
           X <- cbind(fe, treatment = W_k, prediction = z)
 
-          fit <- stats::lm.wfit(
-            x = X, y = bar_Y_k, w = omega_cluster[k_set]
-          )
-          beta_hat <- unname(fit$coefficients[ncol(X)])
-          if (!is.finite(beta_hat)) {
+          b <- .calibration_coef(X, bar_Y_k, weights = omega_cluster[k_set], ridge = ridge)
+          if (is.null(b)) {
             # Match the existing pooled fallback: no adjustment for this pair.
             beta_hat <- 0
             n_fallback <- n_fallback + 1L
+          } else {
+            beta_hat <- b[ncol(X)]
           }
 
           phi_ij <- beta_hat * (w1_cluster[i] * d_1 + w0_cluster[i] * d_0)
@@ -234,35 +234,22 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
             if (use_both) {
               X <- cbind(X, other = other_pred[in_arm])
             }
-            if (nrow(X) < ncol(X)) {
-              return(NULL)
-            }
-
-            fit <- stats::lm.wfit(
-              x = X,
-              y = bar_Y_k[in_arm],
-              w = omega_cluster[k_set[in_arm]]
-            )
-            if (fit$rank < ncol(X) || any(!is.finite(fit$coefficients))) {
-              return(NULL)
-            }
-
-            own <- unname(fit$coefficients["own"])
-            other <- if (use_both) unname(fit$coefficients["other"]) else 0
-            c(own = own, other = other)
+            b <- .calibration_coef(X, bar_Y_k[in_arm],
+                                   weights = omega_cluster[k_set[in_arm]], ridge = ridge)
+            if (is.null(b)) return(NULL)
+            c(own = b[ncol(fe) + 1L], other = if (use_both) b[ncol(X)] else 0)
           }
 
           b1 <- fit_arm(tm, Y_tilde_1, Y_tilde_0)
           b0 <- fit_arm(cm, Y_tilde_0, Y_tilde_1)
 
-          # Preserve the existing armwise fallback: use the arm's own
-          # prediction with slope 1 and its other prediction with slope 0.
+          # With ridge, fall back to the shrinkage target for this arm.
           if (is.null(b1)) {
-            b1 <- c(own = 1, other = 0)
+            b1 <- c(own = fallback_own, other = 0)
             n_fallback <- n_fallback + 1L
           }
           if (is.null(b0)) {
-            b0 <- c(own = 1, other = 0)
+            b0 <- c(own = fallback_own, other = 0)
             n_fallback <- n_fallback + 1L
           }
 
@@ -276,8 +263,8 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
 
           beta_mat[idx, 1:4] <- c(beta_1_1, beta_1_0, beta_0_1, beta_0_0)
         } else if (calibration == "full") {
-          b1 <- if (sum(tm) >= 3) .ols_coef(cbind(1, Y_tilde_1[tm], Y_tilde_0[tm]), bar_Y_k[tm])
-          b0 <- if (sum(cm) >= 3) .ols_coef(cbind(1, Y_tilde_0[cm], Y_tilde_1[cm]), bar_Y_k[cm])
+          b1 <- .calibration_coef(cbind(1, Y_tilde_1[tm], Y_tilde_0[tm]), bar_Y_k[tm])
+          b0 <- .calibration_coef(cbind(1, Y_tilde_0[cm], Y_tilde_1[cm]), bar_Y_k[cm])
           if (is.null(b1)) { b1 <- c(NA, 1, 0); n_fallback <- n_fallback + 1L }
           if (is.null(b0)) { b0 <- c(NA, 1, 0); n_fallback <- n_fallback + 1L }
           beta_1_1 <- b1[2]; beta_1_0 <- b1[3]
@@ -287,10 +274,10 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
           beta_mat[idx, 1:4] <- c(beta_1_1, beta_1_0, beta_0_1, beta_0_0)
 
         } else if (calibration == "armwise_single") {
-          b1 <- if (sum(tm) >= 2) .ols_coef(cbind(1, Y_tilde_1[tm]), bar_Y_k[tm])
-          b0 <- if (sum(cm) >= 2) .ols_coef(cbind(1, Y_tilde_0[cm]), bar_Y_k[cm])
-          if (is.null(b1)) { b1 <- c(NA, 1); n_fallback <- n_fallback + 1L }
-          if (is.null(b0)) { b0 <- c(NA, 1); n_fallback <- n_fallback + 1L }
+          b1 <- .calibration_coef(cbind(1, Y_tilde_1[tm]), bar_Y_k[tm], ridge = ridge)
+          b0 <- .calibration_coef(cbind(1, Y_tilde_0[cm]), bar_Y_k[cm], ridge = ridge)
+          if (is.null(b1)) { b1 <- c(NA, fallback_own); n_fallback <- n_fallback + 1L }
+          if (is.null(b0)) { b0 <- c(NA, fallback_own); n_fallback <- n_fallback + 1L }
           beta_1_1 <- b1[2]; beta_0_0 <- b0[2]
           phi_ij <- w_1 * beta_1_1 * d_1 + w_0 * beta_0_0 * d_0
           beta_mat[idx, 1:4] <- c(beta_1_1, 0, 0, beta_0_0)
@@ -298,10 +285,8 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
         } else { # pooled
           Y_tilde_w <- w_1 * Y_tilde_1 + w_0 * Y_tilde_0
           omega     <- ifelse(W_k == 1L, N_0 / N_1, N_1 / N_0)
-          sw        <- sqrt(omega)
-          b <- if (n_k >= 3 && any(tm) && any(cm)) {
-            .ols_coef(cbind(1, W_k, Y_tilde_w) * sw, bar_Y_k * sw)
-          }
+          b <- .calibration_coef(cbind(1, W_k, Y_tilde_w), bar_Y_k,
+                                 weights = omega, ridge = ridge)
           if (is.null(b)) { b <- c(NA, NA, 0); n_fallback <- n_fallback + 1L }
           beta_hat <- b[3]
           phi_ij <- beta_hat * ((w_1 * Y_hat_i_1 + w_0 * Y_hat_i_0) -
@@ -334,8 +319,9 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
     tau_pairs = tau_pairs,
     beta = as.data.frame(beta_mat),
     calibration = calibration,
-    centred = centre,
-    type = type,
+    regularisation = regularisation,
+    centred = prepared$centre,
+    type = prepared$type,
     N_1 = N_1,
     N_0 = N_0,
     n_fallback = n_fallback

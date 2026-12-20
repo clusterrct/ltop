@@ -10,20 +10,21 @@ ltop(
   treatment,
   group_ind,
   covariates,
-  type = c("lm", "xgboost"),
+  type = c("lm", "xgboost", "ridge"),
   calibration = c("pooled", "armwise_single", "full", "uncalibrated"),
   centre = TRUE,
   xgb_params = NULL,
   fits = NULL,
   pred_matrix = NULL,
   stratified = FALSE,
-  strat_ind = "s"
+  strat_ind = "s",
+  regularisation = c("none", "adaptive_ridge")
 )
 }
 \arguments{
 \item{df}{Individual-level data frame.}
 
-\item{outcome}{Name of the observed outcome column.}
+\item{outcome}{Name of the outcome column.}
 
 \item{treatment}{Name of the (cluster-level, 0/1) treatment column. Must be
 constant within cluster.}
@@ -32,7 +33,11 @@ constant within cluster.}
 
 \item{covariates}{Character vector of covariate column names.}
 
-\item{type}{First-stage learner: \code{"lm"} (OLS) or \code{"xgboost"}.}
+\item{type}{First-stage learner. Choose \code{"lm"} (OLS), \code{"xgboost"} or
+\code{"ridge"} (ridge regression with generalised cross-validation).
+Ridge uses finite numeric or logical covariates, standardised separately
+within each cluster. The intercept is unpenalised. Constant covariates
+receive zero slopes.}
 
 \item{calibration}{One of:
 \itemize{
@@ -57,10 +62,11 @@ pooled covariates of all clusters. This leaves prediction differences
 unchanged but can change the fitted calibration slopes. Required when
 \code{stratified = TRUE}.}
 
-\item{xgb_params}{Optional named list of parameters passed to
-\code{\link[xgboost:xgb.train]{xgboost::xgb.train()}} (may include \code{nrounds}). Defaults depend on the
-cluster size: \code{max_depth = min(round(2 * 2^log10(n)), 30)},
-\code{eta = 0.5 / max_depth}, \code{nrounds = round(n / 4)}.}
+\item{xgb_params}{Optional named list of XGBoost parameters. Each cluster
+uses five-fold cross-validation to choose \code{max_depth}, \code{eta} and
+\code{nrounds}. Supplying any of these fixes its value and leaves the rest
+to cross-validation. Supplying all three skips tuning. See
+\code{\link[=fit_first_stage]{fit_first_stage()}} for the grid and small-cluster behaviour.}
 
 \item{fits}{Output of \code{\link[=fit_first_stage]{fit_first_stage()}}.}
 
@@ -73,10 +79,21 @@ prediction model pool is not restricted to the pair's stratum.}
 \item{strat_ind}{Name of the stratum column, used only when \code{stratified}
 is \code{TRUE}. Each cluster must belong to exactly one stratum, and each
 stratum must contain both a treated and a control cluster.}
+
+\item{regularisation}{Second-stage regularisation. The default \code{"none"}
+leaves the calibration slopes unchanged. For \code{"pooled"} or
+\code{"armwise_single"}, \code{"adaptive_ridge"} multiplies each fitted prediction
+slope by \eqn{t^2/(1+t^2)}, using its usual OLS or WLS t statistic
+after leaving out the pair. The factor is computed separately by arm
+for \code{"armwise_single"}. Only the prediction slope is shrunk, towards
+zero (difference in means). An unidentified slope or no residual degrees
+of freedom gives zero adjustment for that regression. A zero slope stays
+zero and a nonzero slope with zero standard error is unchanged.}
 }
 \value{
 An object of class \code{ltop}; see \code{\link[=ltop_estimate]{ltop_estimate()}}. Additionally
-contains \code{fits}, \code{pred_matrix} and \code{call}.
+contains \code{fits}, the uncentred \code{pred_matrix}, \code{call} and a \code{prepared}
+object for repeated calls to \code{ltop_estimate(fit$prepared, W = W)}.
 }
 \description{
 One-call interface: fits the first stage, builds the cross-cluster
@@ -92,8 +109,10 @@ df$W <- rep(0:1, length.out = N)[df$i]
 df$Y <- 1 + df$X + 2 * df$W + rnorm(nrow(df))
 
 ltop(df, outcome = "Y", treatment = "W", group_ind = "i", covariates = "X")
+ltop(df, "Y", "W", "i", "X", type = "ridge", regularisation = "adaptive_ridge")
+ltop(df, "Y", "W", "i", "X", regularisation = "adaptive_ridge")
 ltop(df, "Y", "W", "i", "X", calibration = "uncalibrated", centre = FALSE)
 }
 \seealso{
-\code{\link[=ltop_estimate]{ltop_estimate()}}, \code{\link[=fit_first_stage]{fit_first_stage()}}, \code{\link[=cross_prediction_matrix]{cross_prediction_matrix()}}
+\code{\link[=ltop_prepare]{ltop_prepare()}}, \code{\link[=ltop_estimate]{ltop_estimate()}}, \code{\link[=fit_first_stage]{fit_first_stage()}}, \code{\link[=cross_prediction_matrix]{cross_prediction_matrix()}}
 }

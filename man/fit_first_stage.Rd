@@ -9,7 +9,7 @@ fit_first_stage(
   outcome,
   group_ind = "i",
   covariates = "X_it",
-  type = c("lm", "xgboost"),
+  type = c("lm", "xgboost", "ridge"),
   xgb_params = NULL
 )
 }
@@ -22,20 +22,50 @@ fit_first_stage(
 
 \item{covariates}{Character vector of covariate column names.}
 
-\item{type}{First-stage learner: \code{"lm"} (OLS) or \code{"xgboost"}.}
+\item{type}{First-stage learner. Choose \code{"lm"} (OLS), \code{"xgboost"} or
+\code{"ridge"} (ridge regression with generalised cross-validation).
+Ridge uses finite numeric or logical covariates, standardised separately
+within each cluster. The intercept is unpenalised. Constant covariates
+receive zero slopes.}
 
-\item{xgb_params}{Optional named list of parameters passed to
-\code{\link[xgboost:xgb.train]{xgboost::xgb.train()}} (may include \code{nrounds}). Defaults depend on the
-cluster size: \code{max_depth = min(round(2 * 2^log10(n)), 30)},
-\code{eta = 0.5 / max_depth}, \code{nrounds = round(n / 4)}.}
+\item{xgb_params}{Optional named list of XGBoost parameters. Each cluster
+uses five-fold cross-validation to choose \code{max_depth}, \code{eta} and
+\code{nrounds}. Supplying any of these fixes its value and leaves the rest
+to cross-validation. Supplying all three skips tuning. See
+\code{\link[=fit_first_stage]{fit_first_stage()}} for the grid and small-cluster behaviour.}
 }
 \value{
 An object of class \code{ltop_first_stage}: a named list of fitted models,
 one per cluster in sorted cluster order, with attributes \code{type} and
-\code{covariates}.
+\code{covariates}. Each ridge fit stores its \code{intercept} and named
+\code{coefficients} on the original covariate scale, the selected \code{lambda}
+and effective degrees of freedom \code{edf} including the intercept.
+A cluster with one observation, constant outcomes or no varying
+covariates predicts its mean outcome and has \code{lambda = NA}.
+For XGBoost, \code{attr(fits, "tuning")} contains the selected parameters,
+fold count and mean validation RMSE by cluster. The row names are
+cluster IDs. If tuning is skipped, \code{nfold} is zero and \code{cv_rmse} is \code{NA}.
 }
 \description{
 Fits a model of \code{outcome} on \code{covariates} separately within each cluster.
+}
+\details{
+For XGBoost, each cluster uses the same shuffled folds for every
+combination of depths 2, 3 and 4 and learning rates 0.05 and 0.10.
+\code{\link[xgboost:xgb.cv]{xgboost::xgb.cv()}} evaluates up to 200 rounds, stopping after 10 rounds
+without improvement. The combination and round with the lowest mean
+validation RMSE are refitted on the entire cluster. A fixed \code{nrounds}
+is scored at that round without early stopping. Folds use a local seed
+(46824 by default) and never include observations from other clusters.
+Clusters with two to four observations use one fold per observation.
+Singletons skip tuning and use one round unless specified otherwise.
+
+For ridge, each cluster selects its own penalty using only its observations.
+The objective is mean squared error plus \eqn{\lambda \|\beta\|^2}
+on the standardised predictors. Generalised cross-validation minimises
+\eqn{(RSS/n)/(1 - edf/n)^2} over 101 log-spaced penalties from
+\eqn{10^{-5}} to \eqn{10^5}. The first stage is independent of the
+second-stage \code{regularisation} argument to \code{\link[=ltop]{ltop()}}.
 }
 \examples{
 df <- data.frame(i = rep(1:4, each = 10), X = rnorm(40))

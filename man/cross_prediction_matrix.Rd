@@ -22,7 +22,11 @@ cross_prediction_matrix(
 
 \item{covariates}{Character vector of covariate column names.}
 
-\item{type}{First-stage learner: \code{"lm"} (OLS) or \code{"xgboost"}.}
+\item{type}{First-stage learner. Choose \code{"lm"} (OLS), \code{"xgboost"} or
+\code{"ridge"} (ridge regression with generalised cross-validation).
+Ridge uses finite numeric or logical covariates, standardised separately
+within each cluster. The intercept is unpenalised. Constant covariates
+receive zero slopes.}
 
 \item{include_own}{Fill the diagonal?}
 }

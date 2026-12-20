@@ -4,14 +4,19 @@
 \alias{predict_first_stage}
 \title{Predict from a single first-stage model}
 \usage{
-predict_first_stage(f, newdata, type = c("lm", "xgboost"), covariates = NULL)
+predict_first_stage(
+  f,
+  newdata,
+  type = c("lm", "xgboost", "ridge"),
+  covariates = NULL
+)
 }
 \arguments{
 \item{f}{A fitted model, i.e. one element of a \code{ltop_first_stage} list.}
 
 \item{newdata}{Data frame containing the covariate columns.}
 
-\item{type}{\code{"lm"} or \code{"xgboost"}.}
+\item{type}{\code{"lm"}, \code{"xgboost"} or \code{"ridge"}.}
 
 \item{covariates}{Covariate names (used to select and order columns).}
 }

@@ -15,6 +15,13 @@
   sort(unique(g))
 }
 
+# Splitting on integer positions preserves numeric ID order (e.g. 2 before 10).
+.cluster_rows <- function(groups, ids) {
+  rows <- split(seq_along(groups), match(groups, ids))
+  names(rows) <- as.character(ids)
+  rows
+}
+
 .require_xgboost <- function() {
   if (!requireNamespace("xgboost", quietly = TRUE)) {
     stop("Package 'xgboost' is required for type = \"xgboost\". ",
@@ -22,11 +29,37 @@
   }
 }
 
-# OLS coefficients with a rank check; returns NULL if the fit is not full rank
-.ols_coef <- function(X, y) {
+.check_regularisation <- function(calibration, regularisation) {
+  if (regularisation == "adaptive_ridge" &&
+      !calibration %in% c("pooled", "armwise_single")) {
+    stop("Adaptive ridge requires 'pooled' or 'armwise_single' calibration.",
+         call. = FALSE)
+  }
+}
+
+# A single prediction slope is always the final column. Preweighting gives
+# the same QR fit and residual sum of squares for OLS and WLS.
+.calibration_coef <- function(X, y, weights = NULL, ridge = FALSE) {
+  p <- ncol(X)
+  if (nrow(X) < p || (ridge && (nrow(X) == p || anyNA(X)))) return(NULL)
+  if (!is.null(weights)) {
+    sw <- sqrt(weights)
+    X <- X * sw
+    y <- y * sw
+  }
   fit <- .lm.fit(X, y)
-  if (fit$rank < ncol(X) || any(!is.finite(fit$coefficients))) return(NULL)
-  fit$coefficients
+  b <- fit$coefficients
+  if (fit$rank < p || any(!is.finite(b))) return(NULL)
+  if (ridge && b[p] != 0) {
+    # |R_pp| is the norm of the prediction after projecting out the
+    # nuisance columns. Use 1 / (1 + (se / b)^2) to avoid squaring a
+    # large t statistic. A nonzero slope with zero SE is unchanged.
+    sigma <- sqrt(sum(fit$residuals^2) / (nrow(X) - p))
+    se <- sigma / abs(fit$qr[p, p])
+    if (!is.finite(se)) return(NULL)
+    b[p] <- b[p] / (1 + (se / b[p])^2)
+  }
+  b
 }
 
 #' Aggregate individual-level data to cluster level

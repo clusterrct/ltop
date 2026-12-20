@@ -36,6 +36,93 @@ fit <- ltop(df, outcome = "Y", treatment = "W",
 fit
 ```
 
+## First-stage ridge regression
+
+Set `type = "ridge"` to fit a separate ridge regression in each cluster.
+Each cluster standardises its own numeric or logical predictors and chooses
+its penalty by generalised cross-validation (GCV). Constant predictors get
+zero coefficients and the intercept is unpenalised.
+
+```r
+fit <- ltop(df, "Y", "W", "i", "X", type = "ridge",
+            calibration = "pooled", regularisation = "adaptive_ridge")
+vapply(fit$fits, function(model) model$lambda, numeric(1))
+```
+
+The example uses ridge in both stages. Omit `regularisation` to use just
+first-stage ridge. GCV runs once per cluster when fitting the models.
+Reusing `fit$prepared` also reuses the selected penalties. A cluster that
+can only fit a mean gets `NA` for its penalty.
+
+## Within-cluster XGBoost tuning
+
+`type = "xgboost"` automatically tunes and refits one model per cluster.
+The selected settings and mean validation RMSE are stored by cluster ID.
+
+```r
+fit <- ltop(df, "Y", "W", "i", "X", type = "xgboost")
+attr(fit$fits, "tuning")
+```
+
+Each cluster uses the same five folds across depths 2, 3 and 4 and learning
+rates 0.05 and 0.10. The search stops after 10 rounds without improvement
+or 200 rounds in total per combination. The model with the lowest mean
+validation RMSE is refitted on all observations in that cluster at its
+best round. The fold split uses a fixed local seed, so another cluster's
+data and the caller's random seed do not affect it.
+
+Set `xgb_params = list(max_depth = 3)` to hold depth fixed and tune the
+remaining parameters. Providing `max_depth`, `eta` and `nrounds` together
+skips cross-validation. Reuse `fit$prepared` to avoid repeating tuning
+during randomisation inference.
+
+## Repeated treatment assignments
+
+Use `fit$prepared` from the example above, or call `ltop_prepare()` once per
+outcome. This reuses the fitted models, centred predictions, cluster means
+and stratum membership. Each assignment gets its own weights, pairs and
+calibration regressions.
+
+```r
+prep <- fit$prepared
+W <- df$W[match(prep$ids, df$i)]
+assignments <- rbind(W, 1 - W)
+colnames(assignments) <- prep$ids
+
+tau <- apply(assignments, 1, function(w) {
+  ltop_estimate(prep, W = w, calibration = "pooled")$tau_hat
+})
+```
+
+The example evaluates two assignments. For randomisation inference, use
+assignments from the experimental design. Named vectors are matched by
+cluster ID. Unnamed vectors must follow `prep$ids` order. For stratified
+experiments, set `stratified = TRUE` and `strat_ind` when preparing the data.
+Prepare again if the data or first-stage specification changes. Keep
+treatment out of the first-stage covariates when reusing predictions.
+
+## Optional second-stage shrinkage
+
+Use `regularisation = "adaptive_ridge"` with `"pooled"` or
+`"armwise_single"` calibration to shrink the adjustment towards zero.
+The resulting target is the difference in cluster means, computed within
+strata for stratified experiments. The default is `"none"`.
+
+```r
+ridge <- ltop(df, "Y", "W", "i", "X", calibration = "armwise_single",
+              regularisation = "adaptive_ridge")
+ltop_estimate(ridge$prepared, W = 1 - W)
+```
+
+For each held-out pair, the prediction slope is multiplied by
+`t^2 / (1 + t^2)` using its usual OLS or WLS t statistic on the remaining
+clusters. Each arm gets its own factor under `"armwise_single"`.
+`ridge$beta` contains the slopes used after shrinkage.
+
+`ridge$prepared` remembers the method and recalculates the slopes and
+shrinkage factors for every assignment. If you start from `ltop_prepare()`
+directly, pass `regularisation = "adaptive_ridge"` to `ltop_estimate()`.
+
 ## Getting help
 
 See the documentation with `?ltop`, or the vignette with

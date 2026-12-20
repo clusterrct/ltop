@@ -3,14 +3,15 @@
 #' One-call interface: fits the first stage, builds the cross-cluster
 #' prediction matrix and computes the LTOP estimate.
 #'
-#' @inheritParams ltop_estimate
 #' @inheritParams fit_first_stage
+#' @inheritParams ltop_estimate
 #' @param treatment Name of the (cluster-level, 0/1) treatment column. Must be
 #'   constant within cluster.
 #'
 #' @return An object of class `ltop`; see [ltop_estimate()]. Additionally
-#'   contains `fits`, `pred_matrix` and `call`.
-#' @seealso [ltop_estimate()], [fit_first_stage()], [cross_prediction_matrix()]
+#'   contains `fits`, the uncentred `pred_matrix`, `call` and a `prepared`
+#'   object for repeated calls to `ltop_estimate(fit$prepared, W = W)`.
+#' @seealso [ltop_prepare()], [ltop_estimate()], [fit_first_stage()], [cross_prediction_matrix()]
 #' @export
 #' @examples
 #' set.seed(1)
@@ -22,18 +23,20 @@
 #' df$Y <- 1 + df$X + 2 * df$W + rnorm(nrow(df))
 #'
 #' ltop(df, outcome = "Y", treatment = "W", group_ind = "i", covariates = "X")
+#' ltop(df, "Y", "W", "i", "X", type = "ridge", regularisation = "adaptive_ridge")
+#' ltop(df, "Y", "W", "i", "X", regularisation = "adaptive_ridge")
 #' ltop(df, "Y", "W", "i", "X", calibration = "uncalibrated", centre = FALSE)
 ltop <- function(df, outcome, treatment, group_ind, covariates,
-                 type = c("lm", "xgboost"),
+                 type = c("lm", "xgboost", "ridge"),
                  calibration = c("pooled", "armwise_single", "full", "uncalibrated"),
                  centre = TRUE, xgb_params = NULL,
-                 fits = NULL, pred_matrix = NULL, stratified = FALSE, strat_ind = "s") {
+                 fits = NULL, pred_matrix = NULL, stratified = FALSE, strat_ind = "s",
+                 regularisation = c("none", "adaptive_ridge")) {
   type        <- match.arg(type)
   calibration <- match.arg(calibration)
+  regularisation <- match.arg(regularisation)
+  .check_regularisation(calibration, regularisation)
   required <- c(outcome, treatment, group_ind, covariates)
-  if (!isTRUE(centre)) {
-    stop("`stratified = TRUE` requires `centre = TRUE`.", call. = FALSE)
-  }
   .check_columns(df, required)
 
   groups <- df[[group_ind]]
@@ -46,40 +49,25 @@ ltop <- function(df, outcome, treatment, group_ind, covariates,
   }
 
   W <- vapply(ids, function(k) {
-    u <- unique(df[[treatment]][df[[group_ind]] == k])
+    u <- unique(treatment_values[groups == k])
     if (length(u) != 1L) NA_real_ else as.numeric(u)
   }, numeric(1))
   if (anyNA(W)) stop("`treatment` must be constant within each cluster.", call. = FALSE)
   if (!all(W %in% c(0, 1))) stop("`treatment` must be coded 0/1.", call. = FALSE)
 
-  n_clusters <- length(ids)
-
-  # First stage: use supplied fits, otherwise fit them
-  if (is.null(fits)) {
-    fits <- fit_first_stage(df, outcome, group_ind, covariates, type, xgb_params)
-  } else {
-    if (length(fits) != n_clusters) {
-      stop("`fits` must have one model per cluster (", n_clusters, ").", call. = FALSE)
-    }
+  prepared <- ltop_prepare(df, outcome, group_ind, covariates, type = type,
+                           centre = centre, xgb_params = xgb_params, fits = fits,
+                           pred_matrix = pred_matrix, stratified = stratified,
+                           strat_ind = strat_ind)
+  # Carry the rule into randomisation inference, never the fitted slopes.
+  if (regularisation == "adaptive_ridge") {
+    prepared$regularisation <- regularisation
+    prepared$calibration <- calibration
   }
-
-  # Cross-prediction matrix: use supplied matrix, otherwise build it
-  if (is.null(pred_matrix)) {
-    pm <- cross_prediction_matrix(df, fits, group_ind)
-  } else {
-    if (!identical(dim(pred_matrix), c(n_clusters, n_clusters))) {
-      stop("`pred_matrix` must be ", n_clusters, " x ", n_clusters, ".", call. = FALSE)
-    }
-    pm <- pred_matrix
-  }
-
-  res  <- ltop_estimate(df, pm, fits, W,
-                        outcome = outcome, group_ind = group_ind,
-                        calibration = calibration, centre = centre, 
-                        stratified = stratified, strat_ind = strat_ind)
-    
-  res$fits        <- fits
-  res$pred_matrix <- pm
+  res <- ltop_estimate(prepared, W = W, calibration = calibration)
+  res$fits        <- prepared$fits
+  res$pred_matrix <- prepared$pred_matrix
+  res$prepared    <- prepared
   res$call        <- match.call()
   res
 }
@@ -89,6 +77,8 @@ print.ltop <- function(x, digits = 4, ...) {
   cat("LTOP estimate\n")
   cat(sprintf("  calibration: %-15s first stage: %s   centred: %s\n",
               x$calibration, x$type, x$centred))
+  if (identical(x$regularisation, "adaptive_ridge"))
+    cat("  second-stage adaptive ridge towards zero\n")
   cat(sprintf("  clusters:    %d treated, %d control (%d pairs)\n",
               x$N_1, x$N_0, length(x$tau_pairs)))
   cat(sprintf("  tau_hat:     %s\n", formatC(x$tau_hat, digits = digits, format = "f")))
