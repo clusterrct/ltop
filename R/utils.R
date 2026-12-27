@@ -41,7 +41,8 @@
 # the same QR fit and residual sum of squares for OLS and WLS.
 .calibration_coef <- function(X, y, weights = NULL, ridge = FALSE) {
   p <- ncol(X)
-  if (nrow(X) < p || (ridge && (nrow(X) == p || anyNA(X)))) return(NULL)
+  # An arm of two can leave no model for a leave-three-out prediction.
+  if (nrow(X) < p || (ridge && nrow(X) == p) || anyNA(X)) return(NULL)
   if (!is.null(weights)) {
     sw <- sqrt(weights)
     X <- X * sw

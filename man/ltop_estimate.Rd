@@ -56,6 +56,11 @@ potential-outcome predictions.
 \item \code{"uncalibrated"}: a weighted prediction difference, with no regression.
 }
 
+If a calibration regression cannot be estimated, its prediction is
+used uncalibrated. The pooled slope defaults to 1. In a separate arm
+regression, the own-arm slope defaults to 1 and the other-arm slope
+to 0. The other arm keeps its fitted coefficients if estimable.
+
 All four modes support stratification. When stratified, calibration
 regressions pool observations across strata, include stratum intercepts,
 and weight each cluster by the inverse squared proportion assigned to its
@@ -83,15 +88,16 @@ leaves the calibration slopes unchanged. For \code{"pooled"} or
 slope by \eqn{t^2/(1+t^2)}, using its usual OLS or WLS t statistic
 after leaving out the pair. The factor is computed separately by arm
 for \code{"armwise_single"}. Only the prediction slope is shrunk, towards
-zero (difference in means). An unidentified slope or no residual degrees
-of freedom gives zero adjustment for that regression. A zero slope stays
-zero and a nonzero slope with zero standard error is unchanged.}
+zero (difference in means). An unidentified slope or a lack of residual
+degrees of freedom triggers the uncalibrated fallback. An estimated
+zero slope stays zero. A nonzero slope with zero standard error is unchanged.}
 }
 \value{
 An object of class \code{ltop} with elements \code{tau_hat}, \code{tau_pairs},
 \code{beta} (coefficients used after any shrinkage), \code{calibration},
 \code{regularisation}, \code{centred},
-\code{type}, \code{N_1}, \code{N_0}, and \code{n_fallback}. Stratified fits also include
+\code{type}, \code{N_1}, \code{N_0}, and \code{n_fallback} (the number of regressions that
+used uncalibrated predictions). Stratified fits also include
 \code{stratified}, \code{pair_stratum}, and \code{pair_weight}. The latter two are
 in the same order as \code{tau_pairs}.
 }

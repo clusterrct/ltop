@@ -89,6 +89,6 @@ print.ltop <- function(x, digits = 4, ...) {
     print(round(b, digits))
   }
   if (x$n_fallback > 0)
-    cat(sprintf("  (%d calibration regressions fell back to defaults)\n", x$n_fallback))
+    cat(sprintf("  (uncalibrated predictions used for %d failed regressions)\n", x$n_fallback))
   invisible(x)
 }

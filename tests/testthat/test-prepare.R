@@ -100,18 +100,70 @@ test_that("the one-call interface accepts cached inputs and factor treatment", {
                "requires")
 })
 
-test_that("singular calibration uses the original fallback coefficients", {
+test_that("failed calibrations give the uncalibrated pair adjustments", {
   df <- trial()
-  fits <- fit_first_stage(df, "Y", "i", "X")
-  ids <- names(fits)
-  pm <- matrix(0, 12, 12, dimnames = list(ids, ids))
-  prep <- ltop_prepare(df, "Y", fits = fits, pred_matrix = pm, centre = FALSE)
   W <- rep(0:1, 6)
-  expect_warning(fit <- ltop_estimate(prep, W = W, calibration = "pooled"),
-                 "default coefficients")
-  expect_equal(fit$n_fallback, 36)
-  expect_equal(fit$beta$beta_pooled, rep(0, 36))
-  expect_equal(fit$tau_hat, mean(prep$bar_Y[W == 1]) - mean(prep$bar_Y[W == 0]))
+  for (strat in c(FALSE, TRUE)) {
+    prep <- ltop_prepare(df, "Y", "i", "X", stratified = strat)
+    # Collinear with treatment, but the held-out prediction difference is 1.
+    prep$pair_predictions[,] <- W
+    diag(prep$pair_predictions) <- NA_real_
+    ref <- ltop_estimate(prep, W = W, calibration = "uncalibrated")
+    pairs <- length(ref$tau_pairs)
+    expect_equal(ref$tau_hat, mean(prep$bar_Y[W == 1]) - mean(prep$bar_Y[W == 0]) - 1)
+
+    for (method in c("pooled", "armwise_single", "full")) {
+      rules <- if (method == "full") "none" else c("none", "adaptive_ridge")
+      for (rule in rules) {
+        expect_warning(fit <- ltop_estimate(prep, W = W, calibration = method,
+                                            regularisation = rule), "uncalibrated")
+        expect_identical(fit$tau_pairs, ref$tau_pairs)
+        expect_identical(fit$tau_hat, ref$tau_hat)
+        if (method == "pooled") {
+          expect_equal(fit$n_fallback, pairs)
+          expect_equal(fit$beta$beta_pooled, rep(1, pairs))
+        } else {
+          expect_equal(fit$n_fallback, 2 * pairs)
+          expect_equal(unname(as.matrix(fit$beta[, 1:4])),
+                       matrix(c(1, 0, 0, 1), pairs, 4, byrow = TRUE))
+        }
+      }
+    }
+  }
+})
+
+test_that("a singular arm keeps its own prediction and leaves the other fit intact", {
+  df <- trial()
+  W <- rep(1:0, 6)
+  x <- seq_along(W)
+  for (strat in c(FALSE, TRUE)) {
+    prep <- ltop_prepare(df, "Y", "i", "X", stratified = strat)
+    prep$pair_predictions[, W == 1] <- x
+    prep$pair_predictions[, W == 0] <- x^2
+    prep$pair_predictions[W == 1, W == 1] <- 15
+    diag(prep$pair_predictions) <- NA_real_
+    prep$bar_Y <- 2 * x^2
+
+    for (method in c("armwise_single", "full")) {
+      expect_warning(fit <- ltop_estimate(prep, W = W, calibration = method),
+                     "uncalibrated")
+      pairs <- length(fit$tau_pairs)
+      expect_equal(fit$n_fallback, pairs)
+      expect_equal(unname(as.matrix(fit$beta[, 1:4])),
+                   matrix(c(1, 0, 0, 2), pairs, 4, byrow = TRUE))
+      # Pair (1, 2) has prediction differences 15 - 2 and 1 - 4.
+      expect_equal(fit$tau_pairs[1], (2 - 8) - (0.5 * 13 + 0.5 * 2 * (-3)))
+    }
+  }
+})
+
+test_that("pooled calibration handles an empty leave-three-out model set", {
+  prep <- ltop_prepare(trial(), "Y", "i", "X")
+  W <- c(1, 1, rep(0, 10))
+  ref <- ltop_estimate(prep, W = W, calibration = "uncalibrated")
+  expect_warning(fit <- ltop_estimate(prep, W = W), "uncalibrated")
+  expect_equal(fit$n_fallback, 20)
+  expect_identical(fit$tau_pairs, ref$tau_pairs)
 })
 
 test_that("invalid preparation and assignments are rejected", {

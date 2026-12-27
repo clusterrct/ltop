@@ -26,6 +26,11 @@
 #'     potential-outcome predictions.
 #'   * `"uncalibrated"`: a weighted prediction difference, with no regression.
 #'
+#'   If a calibration regression cannot be estimated, its prediction is
+#'   used uncalibrated. The pooled slope defaults to 1. In a separate arm
+#'   regression, the own-arm slope defaults to 1 and the other-arm slope
+#'   to 0. The other arm keeps its fitted coefficients if estimable.
+#'
 #'   All four modes support stratification. When stratified, calibration
 #'   regressions pool observations across strata, include stratum intercepts,
 #'   and weight each cluster by the inverse squared proportion assigned to its
@@ -49,13 +54,14 @@
 #'   slope by \eqn{t^2/(1+t^2)}, using its usual OLS or WLS t statistic
 #'   after leaving out the pair. The factor is computed separately by arm
 #'   for `"armwise_single"`. Only the prediction slope is shrunk, towards
-#'   zero (difference in means). An unidentified slope or no residual degrees
-#'   of freedom gives zero adjustment for that regression. A zero slope stays
-#'   zero and a nonzero slope with zero standard error is unchanged.
+#'   zero (difference in means). An unidentified slope or a lack of residual
+#'   degrees of freedom triggers the uncalibrated fallback. An estimated
+#'   zero slope stays zero. A nonzero slope with zero standard error is unchanged.
 #' @return An object of class `ltop` with elements `tau_hat`, `tau_pairs`,
 #'   `beta` (coefficients used after any shrinkage), `calibration`,
 #'   `regularisation`, `centred`,
-#'   `type`, `N_1`, `N_0`, and `n_fallback`. Stratified fits also include
+#'   `type`, `N_1`, `N_0`, and `n_fallback` (the number of regressions that
+#'   used uncalibrated predictions). Stratified fits also include
 #'   `stratified`, `pair_stratum`, and `pair_weight`. The latter two are
 #'   in the same order as `tau_pairs`.
 #' @export
@@ -94,7 +100,8 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
   regularisation <- match.arg(regularisation)
   .check_regularisation(calibration, regularisation)
   ridge <- regularisation == "adaptive_ridge"
-  fallback_own <- if (ridge) 0 else 1
+  # A failed calibration retains the first-stage prediction, even with ridge.
+  fallback_slope <- 1
 
   N <- length(prepared$ids)
   bar_Y <- prepared$bar_Y
@@ -212,8 +219,7 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
 
           b <- .calibration_coef(X, bar_Y_k, weights = omega_cluster[k_set], ridge = ridge)
           if (is.null(b)) {
-            # Match the existing pooled fallback: no adjustment for this pair.
-            beta_hat <- 0
+            beta_hat <- fallback_slope
             n_fallback <- n_fallback + 1L
           } else {
             beta_hat <- b[ncol(X)]
@@ -243,13 +249,13 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
           b1 <- fit_arm(tm, Y_tilde_1, Y_tilde_0)
           b0 <- fit_arm(cm, Y_tilde_0, Y_tilde_1)
 
-          # With ridge, fall back to the shrinkage target for this arm.
+          # Retain the fitted coefficients in any estimable arm.
           if (is.null(b1)) {
-            b1 <- c(own = fallback_own, other = 0)
+            b1 <- c(own = fallback_slope, other = 0)
             n_fallback <- n_fallback + 1L
           }
           if (is.null(b0)) {
-            b0 <- c(own = fallback_own, other = 0)
+            b0 <- c(own = fallback_slope, other = 0)
             n_fallback <- n_fallback + 1L
           }
 
@@ -265,8 +271,8 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
         } else if (calibration == "full") {
           b1 <- .calibration_coef(cbind(1, Y_tilde_1[tm], Y_tilde_0[tm]), bar_Y_k[tm])
           b0 <- .calibration_coef(cbind(1, Y_tilde_0[cm], Y_tilde_1[cm]), bar_Y_k[cm])
-          if (is.null(b1)) { b1 <- c(NA, 1, 0); n_fallback <- n_fallback + 1L }
-          if (is.null(b0)) { b0 <- c(NA, 1, 0); n_fallback <- n_fallback + 1L }
+          if (is.null(b1)) { b1 <- c(NA, fallback_slope, 0); n_fallback <- n_fallback + 1L }
+          if (is.null(b0)) { b0 <- c(NA, fallback_slope, 0); n_fallback <- n_fallback + 1L }
           beta_1_1 <- b1[2]; beta_1_0 <- b1[3]
           beta_0_0 <- b0[2]; beta_0_1 <- b0[3]
           phi_ij <- (w_1 * beta_1_1 + w_0 * beta_0_1) * d_1 +
@@ -276,8 +282,8 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
         } else if (calibration == "armwise_single") {
           b1 <- .calibration_coef(cbind(1, Y_tilde_1[tm]), bar_Y_k[tm], ridge = ridge)
           b0 <- .calibration_coef(cbind(1, Y_tilde_0[cm]), bar_Y_k[cm], ridge = ridge)
-          if (is.null(b1)) { b1 <- c(NA, fallback_own); n_fallback <- n_fallback + 1L }
-          if (is.null(b0)) { b0 <- c(NA, fallback_own); n_fallback <- n_fallback + 1L }
+          if (is.null(b1)) { b1 <- c(NA, fallback_slope); n_fallback <- n_fallback + 1L }
+          if (is.null(b0)) { b0 <- c(NA, fallback_slope); n_fallback <- n_fallback + 1L }
           beta_1_1 <- b1[2]; beta_0_0 <- b0[2]
           phi_ij <- w_1 * beta_1_1 * d_1 + w_0 * beta_0_0 * d_0
           beta_mat[idx, 1:4] <- c(beta_1_1, 0, 0, beta_0_0)
@@ -287,10 +293,15 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
           omega     <- ifelse(W_k == 1L, N_0 / N_1, N_1 / N_0)
           b <- .calibration_coef(cbind(1, W_k, Y_tilde_w), bar_Y_k,
                                  weights = omega, ridge = ridge)
-          if (is.null(b)) { b <- c(NA, NA, 0); n_fallback <- n_fallback + 1L }
-          beta_hat <- b[3]
-          phi_ij <- beta_hat * ((w_1 * Y_hat_i_1 + w_0 * Y_hat_i_0) -
-                                (w_1 * Y_hat_j_1 + w_0 * Y_hat_j_0))
+          if (is.null(b)) {
+            beta_hat <- fallback_slope
+            n_fallback <- n_fallback + 1L
+            phi_ij <- beta_hat * (pair_w1 * d_1 + pair_w0 * d_0)
+          } else {
+            beta_hat <- b[3]
+            phi_ij <- beta_hat * ((w_1 * Y_hat_i_1 + w_0 * Y_hat_i_0) -
+                                  (w_1 * Y_hat_j_1 + w_0 * Y_hat_j_0))
+          }
           beta_mat[idx, "beta_pooled"] <- beta_hat
         }
       }
@@ -310,7 +321,8 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
                   
   if (n_fallback > 0L) {
     warning(n_fallback, " calibration regression(s) could not be estimated ",
-            "(too few clusters or rank deficiency); default coefficients were used.",
+            "(too few clusters or rank deficiency). Each affected regression ",
+            "uses its uncalibrated prediction.",
             call. = FALSE)
   }
 

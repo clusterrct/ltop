@@ -78,21 +78,20 @@ test_that("reassignment retains the ridge rule and refits each calibration", {
   }
 })
 
-test_that("unidentified slopes shrink to zero and recover the difference in means", {
-  df <- ridge_trial()
-  W <- df$W[!duplicated(df$i)]
+test_that("adaptive ridge defaults to slope one with no residual degrees of freedom", {
+  df <- subset(ridge_trial(), i <= 6)
+  W <- rep(0:1, 3)
   prep <- ltop_prepare(df, "Y", "i", "X")
-  prep$pair_predictions[,] <- 0
-  diag(prep$pair_predictions) <- NA_real_
-  means <- mean(prep$bar_Y[W == 1]) - mean(prep$bar_Y[W == 0])
-  for (method in c("pooled", "armwise_single")) {
-    expect_warning(fit <- ltop_estimate(prep, W = W, calibration = method,
-                                       regularisation = "adaptive_ridge"),
-                   "calibration regression")
-    expect_true(all(as.matrix(fit$beta) == 0, na.rm = TRUE))
-    expect_equal(fit$tau_hat, means)
-  }
+  plain <- ltop_estimate(prep, W = W, calibration = "armwise_single")
+  ref <- ltop_estimate(prep, W = W, calibration = "uncalibrated")
+  expect_equal(plain$n_fallback, 0)
+  expect_warning(fit <- ltop_estimate(prep, W = W, calibration = "armwise_single",
+                                      regularisation = "adaptive_ridge"), "uncalibrated")
+  expect_equal(fit$n_fallback, 18)
+  expect_identical(fit$tau_pairs, ref$tau_pairs)
+})
 
+test_that("adaptive ridge distinguishes an unavailable fit from a fitted zero", {
   X <- cbind(1, -2:2)
   expect_null(.calibration_coef(X[1:2, ], c(1, 3), ridge = TRUE))
   expect_equal(.calibration_coef(X, rep(0, 5), ridge = TRUE)[2], 0)

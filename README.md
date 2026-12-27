@@ -101,6 +101,15 @@ experiments, set `stratified = TRUE` and `strat_ind` when preparing the data.
 Prepare again if the data or first-stage specification changes. Keep
 treatment out of the first-stage covariates when reusing predictions.
 
+## When calibration fails
+
+If a calibration regression cannot be estimated, `ltop` uses its
+uncalibrated prediction. The pooled slope defaults to 1. For separate
+arm regressions, the affected arm uses a slope of 1 on its own prediction
+and 0 on the opposite arm's prediction. An estimable arm keeps its fitted
+coefficients. This rule also applies when adaptive ridge has no residual
+degrees of freedom. `fit$n_fallback` counts failed regressions.
+
 ## Optional second-stage shrinkage
 
 Use `regularisation = "adaptive_ridge"` with `"pooled"` or
