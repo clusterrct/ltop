@@ -25,11 +25,11 @@ fit_first_stage(
 \item{type}{First-stage learner. Choose \code{"lm"} (OLS), \code{"xgboost"} or
 \code{"ridge"} (ridge regression with generalised cross-validation).
 Ridge uses finite numeric or logical covariates, standardised separately
-within each cluster. The intercept is unpenalised. Constant covariates
+within each training set. The intercept is unpenalised. Constant covariates
 receive zero slopes.}
 
-\item{xgb_params}{Optional named list of XGBoost parameters. Each cluster
-uses five-fold cross-validation to choose \code{max_depth}, \code{eta} and
+\item{xgb_params}{Optional named list of XGBoost parameters. Each fit
+uses up to five folds to choose \code{max_depth}, \code{eta} and
 \code{nrounds}. Supplying any of these fixes its value and leaves the rest
 to cross-validation. Supplying all three skips tuning. See
 \code{\link[=fit_first_stage]{fit_first_stage()}} for the grid and small-cluster behaviour.}
@@ -48,6 +48,7 @@ cluster IDs. If tuning is skipped, \code{nfold} is zero and \code{cv_rmse} is \c
 }
 \description{
 Fits a model of \code{outcome} on \code{covariates} separately within each cluster.
+For arm pooling, use \code{\link[=ltop]{ltop()}} or \code{\link[=ltop_prepare]{ltop_prepare()}} with \code{pooling = "arm"}.
 }
 \details{
 For XGBoost, each cluster uses the same shuffled folds for every

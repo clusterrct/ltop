@@ -36,9 +36,45 @@ fit <- ltop(df, outcome = "Y", treatment = "W",
 fit
 ```
 
+## First-stage pooling
+
+`pooling` determines which observations train each model. The separate
+`calibration` argument determines how the predictions adjust cluster means.
+
+- `pooling = "none"` is the default. Fit one model per cluster and average
+  predictions within each arm.
+- `pooling = "arm"` fits one model per treatment arm after excluding both
+  clusters in the pair. Each individual in the remaining arm has equal
+  weight, so larger clusters supply more training observations. The model
+  uses both within- and between-cluster variation, without cluster fixed
+  effects. The final pair and stratum weights are unchanged.
+
+```r
+arm <- ltop(df, "Y", "W", "i", "X", type = "ridge",
+            pooling = "arm", calibration = "pooled")
+W <- df$W[match(arm$prepared$ids, df$i)]
+ltop_estimate(arm$prepared, W = 1 - W)
+```
+
+For calibration, each remaining cluster is also excluded from its own
+prediction. With stratification, the models train across strata and
+pairs are formed within strata. Centring uses each model's mean prediction
+over all individuals. All three learners and all four calibration methods
+support both pooling options.
+
+Arm pooling fits each distinct training set once per assignment. OLS and
+ridge reuse cluster summaries. Ridge selects its penalty within each
+training set. XGBoost repeats tuning unless all tuning parameters are
+fixed. It keeps clusters together in up to five validation folds and
+uses the within-cluster rule if only one training cluster remains.
+
+Use `ltop_prepare(..., pooling = "arm")` or `arm$prepared` for reassignment.
+The per-cluster `fits` and `pred_matrix` inputs and outputs are available
+only with `pooling = "none"`.
+
 ## First-stage ridge regression
 
-Set `type = "ridge"` to fit a separate ridge regression in each cluster.
+With default pooling, `type = "ridge"` fits a separate ridge regression in each cluster.
 Each cluster standardises its own numeric or logical predictors and chooses
 its penalty by generalised cross-validation (GCV). Constant predictors get
 zero coefficients and the intercept is unpenalised.
@@ -56,7 +92,7 @@ can only fit a mean gets `NA` for its penalty.
 
 ## Within-cluster XGBoost tuning
 
-`type = "xgboost"` automatically tunes and refits one model per cluster.
+With default pooling, `type = "xgboost"` tunes and refits one model per cluster.
 The selected settings and mean validation RMSE are stored by cluster ID.
 
 ```r
@@ -76,12 +112,47 @@ remaining parameters. Providing `max_depth`, `eta` and `nrounds` together
 skips cross-validation. Reuse `fit$prepared` to avoid repeating tuning
 during randomisation inference.
 
+## Exact randomisation inference
+
+`ltop_ri()` tests the sharp null of no effect for any individual. It uses
+the observed assignment saved in `fit$W`. For the example above, the
+two-sided test has 70 possible assignments of four treated clusters out
+of eight.
+
+```r
+fit <- ltop(df, "Y", "W", "i", "X", type = "ridge")
+ri <- ltop_ri(fit)
+ri$ri_p_value
+ri$ri_tau_hat
+
+# Lower and upper tails
+ltop_ri(fit, sign = -1, two_sided = FALSE)
+ltop_ri(fit, sign = 1, two_sided = FALSE)
+```
+
+The test assumes uniform complete randomisation. With a stratified fit,
+it enumerates assignments independently within each stratum, preserving
+its observed treated count. The default compares absolute estimates and
+includes ties and the observed assignment. Keep the covariates and any
+supplied per-cluster predictions fixed under reassignment.
+
+The function reuses the fitted calibration and regularisation rules.
+With `pooling = "arm"`, it refits each arm's models for every assignment.
+At 1,000 or more assignments, it warns once before enumeration that these
+refits may be slow. The warning appears even with `progress = FALSE`,
+and the exact test continues.
+If more than one million assignments are required, the default
+safety limit stops the test before allocation. Set `max_assignments` higher
+to run a larger exact test. No assignments are sampled. Fits saved before
+`ltop()` stored `W` need to be refitted once to use `ltop_ri()`.
+
 ## Repeated treatment assignments
 
 Use `fit$prepared` from the example above, or call `ltop_prepare()` once per
-outcome. This reuses the fitted models, centred predictions, cluster means
-and stratum membership. Each assignment gets its own weights, pairs and
-calibration regressions.
+outcome. Both pooling rules reuse cluster means and stratum membership.
+Default pooling also reuses the fitted models and centred predictions.
+Arm pooling refits the models for the current assignment. Each assignment
+gets its own weights, pairs and calibration regressions.
 
 ```r
 prep <- fit$prepared

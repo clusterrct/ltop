@@ -1,7 +1,7 @@
 #' Prepare LTOP for repeated treatment assignments
 #'
-#' Fit one model per cluster and compute the quantities that stay fixed
-#' under reassignment. Reuse this object across assignments and calibration
+#' Compute the quantities that stay fixed under reassignment.
+#' Reuse this object across assignments and calibration
 #' methods with [ltop_estimate()]. Prepare again when the observations,
 #' outcome, covariates, cluster membership, strata or learner change.
 #' For randomisation inference, keep treatment out of the covariates.
@@ -11,10 +11,13 @@
 #' @param fits Optional fitted models from [fit_first_stage()].
 #' @param pred_matrix Optional uncentred matrix from [cross_prediction_matrix()].
 #' @return An `ltop_prepared` object with sorted character cluster keys `ids`,
-#'   cluster outcome means `bar_Y`, first-stage `fits`, the uncentred
-#'   `pred_matrix`, model means `c_k` (when centred), and the ready-to-use
-#'   `pair_predictions` with the diagonal excluded. The object also stores
-#'   `type`, `centre`, `stratified`, stratum indices `s_id` and labels `s_levels`.
+#'   cluster outcome means `bar_Y`, `pooling`, `type`, `centre`, `stratified`,
+#'   stratum indices `s_id` and labels `s_levels`. With `pooling = "none"`
+#'   it stores first-stage `fits`, the uncentred `pred_matrix`, model means
+#'   `c_k` (when centred) and `pair_predictions` with the diagonal excluded.
+#'   With `pooling = "arm"` it stores cluster summaries for linear models
+#'   or individual data for XGBoost in `arm_data`. Fits depend on `W`
+#'   and are computed by [ltop_estimate()].
 #' @export
 #' @examples
 #' set.seed(1)
@@ -26,7 +29,13 @@
 ltop_prepare <- function(df, outcome, group_ind = "i", covariates = "X_it",
                          type = c("lm", "xgboost", "ridge"), centre = TRUE,
                          xgb_params = NULL, fits = NULL, pred_matrix = NULL,
-                         stratified = FALSE, strat_ind = "s") {
+                         stratified = FALSE, strat_ind = "s",
+                         pooling = c("none", "arm")) {
+  pooling <- match.arg(pooling)
+  if (pooling == "arm" && (!is.null(fits) || !is.null(pred_matrix))) {
+    stop("Per-cluster `fits` and `pred_matrix` cannot be used with pooling = \"arm\".",
+         call. = FALSE)
+  }
   if (stratified && !isTRUE(centre)) {
     stop("`stratified = TRUE` requires `centre = TRUE`.", call. = FALSE)
   }
@@ -59,6 +68,14 @@ ltop_prepare <- function(df, outcome, group_ind = "i", covariates = "X_it",
     s_id <- match(s_cluster, s_levels)
   }
 
+  if (pooling == "arm") {
+    arm_data <- .prepare_arm(df, rows, outcome, covariates, type, xgb_params)
+    return(structure(list(ids = ids, bar_Y = bar_Y, arm_data = arm_data,
+                          type = type, centre = centre, stratified = stratified,
+                          s_id = s_id, s_levels = s_levels, pooling = pooling),
+                     class = "ltop_prepared"))
+  }
+
   if (!is.null(pred_matrix) &&
       (!identical(dim(pred_matrix), c(N, N)) || !identical(rownames(pred_matrix), ids) ||
        (!is.null(colnames(pred_matrix)) && !identical(colnames(pred_matrix), ids)))) {
@@ -89,6 +106,7 @@ ltop_prepare <- function(df, outcome, group_ind = "i", covariates = "X_it",
 
   structure(list(ids = ids, bar_Y = bar_Y, fits = fits, pred_matrix = pred_matrix,
                  c_k = c_k, pair_predictions = pair_predictions, type = type,
-                 centre = centre, stratified = stratified, s_id = s_id, s_levels = s_levels),
+                 centre = centre, stratified = stratified, s_id = s_id, s_levels = s_levels,
+                 pooling = pooling),
             class = "ltop_prepared")
 }

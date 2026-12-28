@@ -1,7 +1,6 @@
 #' LTOP treatment-effect estimator for cluster-randomised experiments
 #'
-#' One-call interface: fits the first stage, builds the cross-cluster
-#' prediction matrix and computes the LTOP estimate.
+#' Fits the first stage and computes the LTOP estimate.
 #'
 #' @inheritParams fit_first_stage
 #' @inheritParams ltop_estimate
@@ -9,9 +8,11 @@
 #'   constant within cluster.
 #'
 #' @return An object of class `ltop`; see [ltop_estimate()]. Additionally
-#'   contains `fits`, the uncentred `pred_matrix`, `call` and a `prepared`
-#'   object for repeated calls to `ltop_estimate(fit$prepared, W = W)`.
-#' @seealso [ltop_prepare()], [ltop_estimate()], [fit_first_stage()], [cross_prediction_matrix()]
+#'   contains `call`, the observed cluster assignment `W` named by cluster ID
+#'   for [ltop_ri()], and a `prepared` object for repeated calls to
+#'   `ltop_estimate(fit$prepared, W = W)`. Only `pooling = "none"`
+#'   returns per-cluster `fits` and the uncentred `pred_matrix`.
+#' @seealso [ltop_ri()], [ltop_prepare()], [ltop_estimate()], [fit_first_stage()], [cross_prediction_matrix()]
 #' @export
 #' @examples
 #' set.seed(1)
@@ -23,6 +24,7 @@
 #' df$Y <- 1 + df$X + 2 * df$W + rnorm(nrow(df))
 #'
 #' ltop(df, outcome = "Y", treatment = "W", group_ind = "i", covariates = "X")
+#' ltop(df, "Y", "W", "i", "X", pooling = "arm")
 #' ltop(df, "Y", "W", "i", "X", type = "ridge", regularisation = "adaptive_ridge")
 #' ltop(df, "Y", "W", "i", "X", regularisation = "adaptive_ridge")
 #' ltop(df, "Y", "W", "i", "X", calibration = "uncalibrated", centre = FALSE)
@@ -31,13 +33,18 @@ ltop <- function(df, outcome, treatment, group_ind, covariates,
                  calibration = c("pooled", "armwise_single", "full", "uncalibrated"),
                  centre = TRUE, xgb_params = NULL,
                  fits = NULL, pred_matrix = NULL, stratified = FALSE, strat_ind = "s",
-                 regularisation = c("none", "adaptive_ridge")) {
+                 regularisation = c("none", "adaptive_ridge"),
+                 pooling = c("none", "arm")) {
+  pooling     <- match.arg(pooling)
   type        <- match.arg(type)
   calibration <- match.arg(calibration)
   regularisation <- match.arg(regularisation)
   .check_regularisation(calibration, regularisation)
   required <- c(outcome, treatment, group_ind, covariates)
   .check_columns(df, required)
+  if (pooling == "arm" && treatment %in% covariates) {
+    stop("Exclude treatment from the covariates when pooling by arm.", call. = FALSE)
+  }
 
   groups <- df[[group_ind]]
   ids <- .cluster_ids(groups)
@@ -58,17 +65,21 @@ ltop <- function(df, outcome, treatment, group_ind, covariates,
   prepared <- ltop_prepare(df, outcome, group_ind, covariates, type = type,
                            centre = centre, xgb_params = xgb_params, fits = fits,
                            pred_matrix = pred_matrix, stratified = stratified,
-                           strat_ind = strat_ind)
+                           strat_ind = strat_ind, pooling = pooling)
   # Carry the rule into randomisation inference, never the fitted slopes.
-  if (regularisation == "adaptive_ridge") {
+  if (regularisation == "adaptive_ridge" || pooling == "arm") {
     prepared$regularisation <- regularisation
     prepared$calibration <- calibration
   }
   res <- ltop_estimate(prepared, W = W, calibration = calibration)
+  # Append the new fields after the original one-call results.
+  res$pooling     <- NULL
   res$fits        <- prepared$fits
   res$pred_matrix <- prepared$pred_matrix
   res$prepared    <- prepared
   res$call        <- match.call()
+  res$pooling     <- pooling
+  res$W           <- stats::setNames(W, prepared$ids)
   res
 }
 
@@ -77,6 +88,7 @@ print.ltop <- function(x, digits = 4, ...) {
   cat("LTOP estimate\n")
   cat(sprintf("  calibration: %-15s first stage: %s   centred: %s\n",
               x$calibration, x$type, x$centred))
+  if (identical(x$pooling, "arm")) cat("  first-stage pooling by treatment arm\n")
   if (identical(x$regularisation, "adaptive_ridge"))
     cat("  second-stage adaptive ridge towards zero\n")
   cat(sprintf("  clusters:    %d treated, %d control (%d pairs)\n",

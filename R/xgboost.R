@@ -1,6 +1,16 @@
-# Fit and tune using only the current cluster. Keep the CV models out of
-# the prediction cache and refit the selected specification on all its rows.
-.fit_xgb <- function(X, y, params = NULL) {
+# Keep whole clusters together when a pooled training set has multiple
+# clusters. A single remaining cluster uses the original row-level split.
+.xgb_folds <- function(n, groups) {
+  ids <- unique(groups)
+  if (length(ids) < 2L) {
+    return(split(sample.int(n), rep_len(seq_len(min(5L, n)), n)))
+  }
+  k <- min(5L, length(ids))
+  fold <- rep_len(seq_len(k), length(ids))[sample.int(length(ids))]
+  split(seq_len(n), fold[match(groups, ids)])
+}
+
+.fit_xgb <- function(X, y, params = NULL, groups = NULL) {
   n <- nrow(X)
   params <- params %||% list()
   names(params) <- chartr(".", "_", names(params))
@@ -23,9 +33,8 @@
   train <- xgboost::xgb.DMatrix(X, label = y, nthread = params$nthread)
   best <- 1L
   if (n > 1L && (nrow(grid) > 1L || is.null(rounds))) {
-    k <- min(5L, n)
-    folds <- split(sample.int(n), rep_len(seq_len(k), n))
-    grid$nfold <- k
+    folds <- .xgb_folds(n, groups)
+    grid$nfold <- length(folds)
     # XGBoost 3.1.2 treats two metadata fields (names and labels) as
     # row data when slicing a two-row matrix. Keep names on the final fit.
     cv_train <- if (n == 2L) {

@@ -5,13 +5,23 @@
 #' on the remaining clusters, and averages the adjusted pairwise differences.
 #'
 #' With an [ltop_prepare()] object, pass just the object, `W` and optionally
-#' `calibration` and `regularisation`. Centring and stratification are fixed
-#' during preparation. The prepared object from an adaptive ridge fit
+#' `calibration` and `regularisation`. Pooling, centring and stratification
+#' are fixed during preparation. An arm-pooled or adaptive ridge fit
 #' remembers its calibration and regularisation defaults for reassignment.
 #'
 #' @inheritParams cross_prediction_matrix
 #' @param df Individual-level data frame or the result of [ltop_prepare()].
 #' @param pred_matrix Output of [cross_prediction_matrix()].
+#' @param pooling First-stage training rule, independent of `calibration`.
+#'   `"none"` (default) averages predictions from separate cluster models.
+#'   `"arm"` fits one model per arm on all remaining individuals, giving
+#'   each row equal weight. Each pair is excluded from fitting and tuning.
+#'   Calibration predictions also exclude the target cluster. Models pool
+#'   across strata. For arm pooling, omit `fits` and `pred_matrix` and use
+#'   only pre-treatment covariates. Ridge standardises and selects its
+#'   penalty separately for each training set. XGBoost keeps clusters
+#'   together in validation folds when at least two training clusters
+#'   remain and uses the usual within-cluster rule otherwise.
 #' @param W Numeric or logical vector with one non-missing 0/1 treatment
 #'   indicator per cluster. Named vectors are matched by cluster ID. Supply
 #'   unnamed vectors in sorted cluster-ID order (`prepared$ids`).
@@ -59,32 +69,44 @@
 #'   zero slope stays zero. A nonzero slope with zero standard error is unchanged.
 #' @return An object of class `ltop` with elements `tau_hat`, `tau_pairs`,
 #'   `beta` (coefficients used after any shrinkage), `calibration`,
-#'   `regularisation`, `centred`,
+#'   `regularisation`, `centred`, `pooling`,
 #'   `type`, `N_1`, `N_0`, and `n_fallback` (the number of regressions that
 #'   used uncalibrated predictions). Stratified fits also include
 #'   `stratified`, `pair_stratum`, and `pair_weight`. The latter two are
 #'   in the same order as `tau_pairs`.
 #' @export
-ltop_estimate <- function(df, pred_matrix, fits, W,
+ltop_estimate <- function(df, pred_matrix = NULL, fits = NULL, W,
                           outcome = "Y_it", group_ind = "i",
                           covariates = attr(fits, "covariates"),
                           type = attr(fits, "type"),
                           calibration = c("pooled", "armwise_single", "full", "uncalibrated"),
                           centre = TRUE, stratified = FALSE, strat_ind = "s",
-                          prepared = NULL, regularisation = c("none", "adaptive_ridge")) {
+                          prepared = NULL, regularisation = c("none", "adaptive_ridge"),
+                          pooling = c("none", "arm")) {
   if (!missing(df) && inherits(df, "ltop_prepared")) {
     if (!is.null(prepared)) stop("Supply only one prepared object.", call. = FALSE)
     prepared <- df
   }
   if (is.null(prepared)) {
     # Preserve the original data-frame interface and its positional arguments.
+    pooling <- match.arg(pooling)
+    if (is.null(fits)) {
+      if (missing(type)) type <- "lm"
+      if (missing(covariates)) covariates <- "X_it"
+    }
     prepared <- ltop_prepare(df, outcome, group_ind, covariates, type = type,
                              centre = centre, fits = fits, pred_matrix = pred_matrix,
-                             stratified = stratified, strat_ind = strat_ind)
+                             stratified = stratified, strat_ind = strat_ind, pooling = pooling)
   } else {
     if (!inherits(prepared, "ltop_prepared")) {
       stop("`prepared` must be an ltop_prepare() result.", call. = FALSE)
     }
+    # Objects prepared before the pooling option always use cluster models.
+    saved_pooling <- prepared$pooling %||% "none"
+    if (!missing(pooling) && match.arg(pooling) != saved_pooling) {
+      stop("To change `pooling`, call ltop_prepare() again.", call. = FALSE)
+    }
+    pooling <- saved_pooling
     if ((!missing(df) && !inherits(df, "ltop_prepared")) ||
         !missing(pred_matrix) || !missing(fits) || !missing(outcome) ||
         !missing(group_ind) || !missing(covariates) || !missing(type) ||
@@ -105,7 +127,6 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
 
   N <- length(prepared$ids)
   bar_Y <- prepared$bar_Y
-  pred_matrix <- prepared$pair_predictions
   stratified <- prepared$stratified
   if (length(W) != N) stop("`W` must have one entry per cluster.", call. = FALSE)
   if (!is.null(names(W))) {
@@ -160,6 +181,13 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
     n_pairs <- N_1 * N_0
   }
 
+  by_arm <- pooling == "arm"
+  pred_matrix <- if (by_arm) {
+    .arm_predictions(prepared, treated_idx, control_idx, calibration != "uncalibrated")
+  } else {
+    prepared$pair_predictions
+  }
+
   # ---- Storage ----------------------------------------------------------------
   tau_pairs <- numeric(n_pairs)
   beta_mat  <- matrix(NA_real_, n_pairs, 5,
@@ -180,14 +208,20 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
     for (j in j_set) {
       held_out <- c(i, j)
 
-      # These model sets are pooled across strata.
-      tr_models <- treated_idx[treated_idx != i]
-      co_models <- control_idx[control_idx != j]
-
-      Y_hat_i_1 <- mean(pred_matrix[i, tr_models], na.rm = TRUE)
-      Y_hat_i_0 <- mean(pred_matrix[i, co_models], na.rm = TRUE)
-      Y_hat_j_1 <- mean(pred_matrix[j, tr_models], na.rm = TRUE)
-      Y_hat_j_0 <- mean(pred_matrix[j, co_models], na.rm = TRUE)
+      if (by_arm) {
+        # Column h uses h's arm, leaving h and the target row out.
+        Y_hat_i_1 <- pred_matrix[i, i]
+        Y_hat_i_0 <- pred_matrix[i, j]
+        Y_hat_j_1 <- pred_matrix[j, i]
+        Y_hat_j_0 <- pred_matrix[j, j]
+      } else {
+        tr_models <- treated_idx[treated_idx != i]
+        co_models <- control_idx[control_idx != j]
+        Y_hat_i_1 <- mean(pred_matrix[i, tr_models], na.rm = TRUE)
+        Y_hat_i_0 <- mean(pred_matrix[i, co_models], na.rm = TRUE)
+        Y_hat_j_1 <- mean(pred_matrix[j, tr_models], na.rm = TRUE)
+        Y_hat_j_0 <- mean(pred_matrix[j, co_models], na.rm = TRUE)
+      }
       d_1 <- Y_hat_i_1 - Y_hat_j_1
       d_0 <- Y_hat_i_0 - Y_hat_j_0
 
@@ -197,10 +231,15 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
       if (calibration == "uncalibrated") {
         phi_ij <- pair_w1 * d_1 + pair_w0 * d_0
       } else {
-        # The diagonal is NA, so rowMeans also excludes k's own model.
         k_set <- all_idx[-held_out]
-        Y_tilde_1 <- rowMeans(pred_matrix[k_set, tr_models, drop = FALSE], na.rm = TRUE)
-        Y_tilde_0 <- rowMeans(pred_matrix[k_set, co_models, drop = FALSE], na.rm = TRUE)
+        if (by_arm) {
+          Y_tilde_1 <- pred_matrix[k_set, i]
+          Y_tilde_0 <- pred_matrix[k_set, j]
+        } else {
+          # The diagonal is NA, so rowMeans also excludes k's own model.
+          Y_tilde_1 <- rowMeans(pred_matrix[k_set, tr_models, drop = FALSE], na.rm = TRUE)
+          Y_tilde_0 <- rowMeans(pred_matrix[k_set, co_models, drop = FALSE], na.rm = TRUE)
+        }
 
         W_k <- W[k_set]
         bar_Y_k <- bar_Y[k_set]
@@ -345,5 +384,6 @@ ltop_estimate <- function(df, pred_matrix, fits, W,
     out$pair_weight <- pair_weight
   }
 
+  out$pooling <- pooling
   structure(out, class = "ltop")
 }

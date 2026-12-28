@@ -27,7 +27,18 @@
   if (!any(keep)) return(fit)
   Z <- scale(X[, keep, drop = FALSE], center = mu[keep], scale = s[keep])
   z <- y - fit$intercept
+  solution <- .ridge_gcv(Z, z, n)
+  fit$lambda <- solution$lambda
+  fit$edf <- solution$edf
+  # Convert back to the original units for prediction in other clusters.
+  b[keep] <- solution$coefficients / s[keep]
+  fit$coefficients <- b
+  fit$intercept <- fit$intercept - sum(mu * b)
+  fit
+}
 
+# The pooled design may be QR-compressed. GCV uses the original row count.
+.ridge_gcv <- function(Z, z, n) {
   # One SVD supplies the entire GCV path for MSE + lambda * sum(b^2).
   sv <- svd(Z)
   uty <- as.vector(crossprod(sv$u, z))
@@ -43,14 +54,8 @@
   gcv <- (rss / n) / (1 - edf / n)^2
   k <- which.min(gcv)
 
-  fit$lambda <- grid[k]
-  fit$edf <- edf[k]
-  # Convert back to the original units for prediction in other clusters.
-  a <- sv$d * uty / (d2 + n * fit$lambda)
-  b[keep] <- as.vector(sv$v %*% a) / s[keep]
-  fit$coefficients <- b
-  fit$intercept <- fit$intercept - sum(mu * b)
-  fit
+  a <- sv$d * uty / (d2 + n * grid[k])
+  list(coefficients = as.vector(sv$v %*% a), lambda = grid[k], edf = edf[k])
 }
 
 .predict_ridge <- function(f, newdata) {

@@ -1,6 +1,7 @@
 #' Fit one first-stage prediction model per cluster
 #'
 #' Fits a model of `outcome` on `covariates` separately within each cluster.
+#' For arm pooling, use [ltop()] or [ltop_prepare()] with `pooling = "arm"`.
 #'
 #' @param df Individual-level data frame.
 #' @param outcome Name of the outcome column.
@@ -9,10 +10,10 @@
 #' @param type First-stage learner. Choose `"lm"` (OLS), `"xgboost"` or
 #'   `"ridge"` (ridge regression with generalised cross-validation).
 #'   Ridge uses finite numeric or logical covariates, standardised separately
-#'   within each cluster. The intercept is unpenalised. Constant covariates
+#'   within each training set. The intercept is unpenalised. Constant covariates
 #'   receive zero slopes.
-#' @param xgb_params Optional named list of XGBoost parameters. Each cluster
-#'   uses five-fold cross-validation to choose `max_depth`, `eta` and
+#' @param xgb_params Optional named list of XGBoost parameters. Each fit
+#'   uses up to five folds to choose `max_depth`, `eta` and
 #'   `nrounds`. Supplying any of these fixes its value and leaves the rest
 #'   to cross-validation. Supplying all three skips tuning. See
 #'   [fit_first_stage()] for the grid and small-cluster behaviour.

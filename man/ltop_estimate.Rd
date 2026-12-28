@@ -6,8 +6,8 @@
 \usage{
 ltop_estimate(
   df,
-  pred_matrix,
-  fits,
+  pred_matrix = NULL,
+  fits = NULL,
   W,
   outcome = "Y_it",
   group_ind = "i",
@@ -18,7 +18,8 @@ ltop_estimate(
   stratified = FALSE,
   strat_ind = "s",
   prepared = NULL,
-  regularisation = c("none", "adaptive_ridge")
+  regularisation = c("none", "adaptive_ridge"),
+  pooling = c("none", "arm")
 )
 }
 \arguments{
@@ -41,7 +42,7 @@ unnamed vectors in sorted cluster-ID order (\code{prepared$ids}).}
 \item{type}{First-stage learner. Choose \code{"lm"} (OLS), \code{"xgboost"} or
 \code{"ridge"} (ridge regression with generalised cross-validation).
 Ridge uses finite numeric or logical covariates, standardised separately
-within each cluster. The intercept is unpenalised. Constant covariates
+within each training set. The intercept is unpenalised. Constant covariates
 receive zero slopes.}
 
 \item{calibration}{One of:
@@ -91,11 +92,22 @@ for \code{"armwise_single"}. Only the prediction slope is shrunk, towards
 zero (difference in means). An unidentified slope or a lack of residual
 degrees of freedom triggers the uncalibrated fallback. An estimated
 zero slope stays zero. A nonzero slope with zero standard error is unchanged.}
+
+\item{pooling}{First-stage training rule, independent of \code{calibration}.
+\code{"none"} (default) averages predictions from separate cluster models.
+\code{"arm"} fits one model per arm on all remaining individuals, giving
+each row equal weight. Each pair is excluded from fitting and tuning.
+Calibration predictions also exclude the target cluster. Models pool
+across strata. For arm pooling, omit \code{fits} and \code{pred_matrix} and use
+only pre-treatment covariates. Ridge standardises and selects its
+penalty separately for each training set. XGBoost keeps clusters
+together in validation folds when at least two training clusters
+remain and uses the usual within-cluster rule otherwise.}
 }
 \value{
 An object of class \code{ltop} with elements \code{tau_hat}, \code{tau_pairs},
 \code{beta} (coefficients used after any shrinkage), \code{calibration},
-\code{regularisation}, \code{centred},
+\code{regularisation}, \code{centred}, \code{pooling},
 \code{type}, \code{N_1}, \code{N_0}, and \code{n_fallback} (the number of regressions that
 used uncalibrated predictions). Stratified fits also include
 \code{stratified}, \code{pair_stratum}, and \code{pair_weight}. The latter two are
@@ -108,7 +120,7 @@ on the remaining clusters, and averages the adjusted pairwise differences.
 }
 \details{
 With an \code{\link[=ltop_prepare]{ltop_prepare()}} object, pass just the object, \code{W} and optionally
-\code{calibration} and \code{regularisation}. Centring and stratification are fixed
-during preparation. The prepared object from an adaptive ridge fit
+\code{calibration} and \code{regularisation}. Pooling, centring and stratification
+are fixed during preparation. An arm-pooled or adaptive ridge fit
 remembers its calibration and regularisation defaults for reassignment.
 }

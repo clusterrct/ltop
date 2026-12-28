@@ -15,7 +15,8 @@ ltop_prepare(
   fits = NULL,
   pred_matrix = NULL,
   stratified = FALSE,
-  strat_ind = "s"
+  strat_ind = "s",
+  pooling = c("none", "arm")
 )
 }
 \arguments{
@@ -30,7 +31,7 @@ ltop_prepare(
 \item{type}{First-stage learner. Choose \code{"lm"} (OLS), \code{"xgboost"} or
 \code{"ridge"} (ridge regression with generalised cross-validation).
 Ridge uses finite numeric or logical covariates, standardised separately
-within each cluster. The intercept is unpenalised. Constant covariates
+within each training set. The intercept is unpenalised. Constant covariates
 receive zero slopes.}
 
 \item{centre}{If \code{TRUE}, subtract each model's mean prediction over the
@@ -38,8 +39,8 @@ pooled covariates of all clusters. This leaves prediction differences
 unchanged but can change the fitted calibration slopes. Required when
 \code{stratified = TRUE}.}
 
-\item{xgb_params}{Optional named list of XGBoost parameters. Each cluster
-uses five-fold cross-validation to choose \code{max_depth}, \code{eta} and
+\item{xgb_params}{Optional named list of XGBoost parameters. Each fit
+uses up to five folds to choose \code{max_depth}, \code{eta} and
 \code{nrounds}. Supplying any of these fixes its value and leaves the rest
 to cross-validation. Supplying all three skips tuning. See
 \code{\link[=fit_first_stage]{fit_first_stage()}} for the grid and small-cluster behaviour.}
@@ -55,17 +56,31 @@ prediction model pool is not restricted to the pair's stratum.}
 \item{strat_ind}{Name of the stratum column, used only when \code{stratified}
 is \code{TRUE}. Each cluster must belong to exactly one stratum, and each
 stratum must contain both a treated and a control cluster.}
+
+\item{pooling}{First-stage training rule, independent of \code{calibration}.
+\code{"none"} (default) averages predictions from separate cluster models.
+\code{"arm"} fits one model per arm on all remaining individuals, giving
+each row equal weight. Each pair is excluded from fitting and tuning.
+Calibration predictions also exclude the target cluster. Models pool
+across strata. For arm pooling, omit \code{fits} and \code{pred_matrix} and use
+only pre-treatment covariates. Ridge standardises and selects its
+penalty separately for each training set. XGBoost keeps clusters
+together in validation folds when at least two training clusters
+remain and uses the usual within-cluster rule otherwise.}
 }
 \value{
 An \code{ltop_prepared} object with sorted character cluster keys \code{ids},
-cluster outcome means \code{bar_Y}, first-stage \code{fits}, the uncentred
-\code{pred_matrix}, model means \code{c_k} (when centred), and the ready-to-use
-\code{pair_predictions} with the diagonal excluded. The object also stores
-\code{type}, \code{centre}, \code{stratified}, stratum indices \code{s_id} and labels \code{s_levels}.
+cluster outcome means \code{bar_Y}, \code{pooling}, \code{type}, \code{centre}, \code{stratified},
+stratum indices \code{s_id} and labels \code{s_levels}. With \code{pooling = "none"}
+it stores first-stage \code{fits}, the uncentred \code{pred_matrix}, model means
+\code{c_k} (when centred) and \code{pair_predictions} with the diagonal excluded.
+With \code{pooling = "arm"} it stores cluster summaries for linear models
+or individual data for XGBoost in \code{arm_data}. Fits depend on \code{W}
+and are computed by \code{\link[=ltop_estimate]{ltop_estimate()}}.
 }
 \description{
-Fit one model per cluster and compute the quantities that stay fixed
-under reassignment. Reuse this object across assignments and calibration
+Compute the quantities that stay fixed under reassignment.
+Reuse this object across assignments and calibration
 methods with \code{\link[=ltop_estimate]{ltop_estimate()}}. Prepare again when the observations,
 outcome, covariates, cluster membership, strata or learner change.
 For randomisation inference, keep treatment out of the covariates.

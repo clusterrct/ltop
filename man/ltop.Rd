@@ -18,7 +18,8 @@ ltop(
   pred_matrix = NULL,
   stratified = FALSE,
   strat_ind = "s",
-  regularisation = c("none", "adaptive_ridge")
+  regularisation = c("none", "adaptive_ridge"),
+  pooling = c("none", "arm")
 )
 }
 \arguments{
@@ -36,7 +37,7 @@ constant within cluster.}
 \item{type}{First-stage learner. Choose \code{"lm"} (OLS), \code{"xgboost"} or
 \code{"ridge"} (ridge regression with generalised cross-validation).
 Ridge uses finite numeric or logical covariates, standardised separately
-within each cluster. The intercept is unpenalised. Constant covariates
+within each training set. The intercept is unpenalised. Constant covariates
 receive zero slopes.}
 
 \item{calibration}{One of:
@@ -67,8 +68,8 @@ pooled covariates of all clusters. This leaves prediction differences
 unchanged but can change the fitted calibration slopes. Required when
 \code{stratified = TRUE}.}
 
-\item{xgb_params}{Optional named list of XGBoost parameters. Each cluster
-uses five-fold cross-validation to choose \code{max_depth}, \code{eta} and
+\item{xgb_params}{Optional named list of XGBoost parameters. Each fit
+uses up to five folds to choose \code{max_depth}, \code{eta} and
 \code{nrounds}. Supplying any of these fixes its value and leaves the rest
 to cross-validation. Supplying all three skips tuning. See
 \code{\link[=fit_first_stage]{fit_first_stage()}} for the grid and small-cluster behaviour.}
@@ -94,15 +95,27 @@ for \code{"armwise_single"}. Only the prediction slope is shrunk, towards
 zero (difference in means). An unidentified slope or a lack of residual
 degrees of freedom triggers the uncalibrated fallback. An estimated
 zero slope stays zero. A nonzero slope with zero standard error is unchanged.}
+
+\item{pooling}{First-stage training rule, independent of \code{calibration}.
+\code{"none"} (default) averages predictions from separate cluster models.
+\code{"arm"} fits one model per arm on all remaining individuals, giving
+each row equal weight. Each pair is excluded from fitting and tuning.
+Calibration predictions also exclude the target cluster. Models pool
+across strata. For arm pooling, omit \code{fits} and \code{pred_matrix} and use
+only pre-treatment covariates. Ridge standardises and selects its
+penalty separately for each training set. XGBoost keeps clusters
+together in validation folds when at least two training clusters
+remain and uses the usual within-cluster rule otherwise.}
 }
 \value{
 An object of class \code{ltop}; see \code{\link[=ltop_estimate]{ltop_estimate()}}. Additionally
-contains \code{fits}, the uncentred \code{pred_matrix}, \code{call} and a \code{prepared}
-object for repeated calls to \code{ltop_estimate(fit$prepared, W = W)}.
+contains \code{call}, the observed cluster assignment \code{W} named by cluster ID
+for \code{\link[=ltop_ri]{ltop_ri()}}, and a \code{prepared} object for repeated calls to
+\code{ltop_estimate(fit$prepared, W = W)}. Only \code{pooling = "none"}
+returns per-cluster \code{fits} and the uncentred \code{pred_matrix}.
 }
 \description{
-One-call interface: fits the first stage, builds the cross-cluster
-prediction matrix and computes the LTOP estimate.
+Fits the first stage and computes the LTOP estimate.
 }
 \examples{
 set.seed(1)
@@ -114,10 +127,11 @@ df$W <- rep(0:1, length.out = N)[df$i]
 df$Y <- 1 + df$X + 2 * df$W + rnorm(nrow(df))
 
 ltop(df, outcome = "Y", treatment = "W", group_ind = "i", covariates = "X")
+ltop(df, "Y", "W", "i", "X", pooling = "arm")
 ltop(df, "Y", "W", "i", "X", type = "ridge", regularisation = "adaptive_ridge")
 ltop(df, "Y", "W", "i", "X", regularisation = "adaptive_ridge")
 ltop(df, "Y", "W", "i", "X", calibration = "uncalibrated", centre = FALSE)
 }
 \seealso{
-\code{\link[=ltop_prepare]{ltop_prepare()}}, \code{\link[=ltop_estimate]{ltop_estimate()}}, \code{\link[=fit_first_stage]{fit_first_stage()}}, \code{\link[=cross_prediction_matrix]{cross_prediction_matrix()}}
+\code{\link[=ltop_ri]{ltop_ri()}}, \code{\link[=ltop_prepare]{ltop_prepare()}}, \code{\link[=ltop_estimate]{ltop_estimate()}}, \code{\link[=fit_first_stage]{fit_first_stage()}}, \code{\link[=cross_prediction_matrix]{cross_prediction_matrix()}}
 }
